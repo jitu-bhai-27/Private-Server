@@ -403,14 +403,15 @@ try {
         }
 
         if ($isConnected) {
-            $funnelOut = (& $tsExe funnel --bg $port 2>&1) | Out-String
-            if ($LASTEXITCODE -ne 0 -or $funnelOut -match 'https://login\.tailscale\.com/\S+') {
-                if ($funnelOut -match '(https://login\.tailscale\.com/\S+)') {
+            Write-SetupLog "  Enabling Tailscale Funnel on port $port (if an approval link opens/prints, click Enable in browser)..." "Cyan"
+            $openedConsent = $false
+            & $tsExe funnel --bg $port 2>&1 | ForEach-Object {
+                $line = $_.ToString()
+                Write-Host "  $line"
+                if (-not $openedConsent -and $line -match '(https://login\.tailscale\.com/\S+)') {
+                    $openedConsent = $true
                     $consentUrl = $Matches[1].Trim()
-                    Write-SetupLog "  [ONE-TIME APPROVAL] Enable Tailscale Funnel on: $consentUrl" "Cyan"
                     try { Start-Process $consentUrl } catch {}
-                    Read-Host "  Click 'Enable' in browser, then press ENTER to continue"
-                    & $tsExe funnel --bg $port | Out-Null
                 }
             }
             try {

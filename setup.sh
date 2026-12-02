@@ -337,15 +337,8 @@ if [ -z "$CUSTOM_TOKEN" ] && [ -z "$CUSTOM_URL" ] && [ -n "$TS_BIN" ]; then
     log_msg "  [ONE-TIME TAILSCALE SIGN-IN] Complete Tailscale authentication link:"
     $SUDO "$TS_BIN" up 2>&1 | tee -a "$SETUP_LOG" || true
   fi
-  FUNNEL_OUT="$($SUDO "$TS_BIN" funnel --bg "$PORT_VAL" 2>&1 || true)"
-  echo "$FUNNEL_OUT" | tee -a "$SETUP_LOG"
-  if echo "$FUNNEL_OUT" | grep -q "https://login.tailscale.com/"; then
-    CONSENT="$(echo "$FUNNEL_OUT" | grep -Eo 'https://login\.tailscale\.com/[^[:space:]]+' | head -n 1)"
-    log_msg "  [ONE-TIME APPROVAL] Enable Tailscale Funnel: $CONSENT"
-    if [ "$OS_KERNEL" = "Darwin" ]; then open "$CONSENT" 2>/dev/null || true; fi
-    read -r -p "  Approve Funnel in browser, then press ENTER to continue: " _
-    $SUDO "$TS_BIN" funnel --bg "$PORT_VAL" 2>&1 | tee -a "$SETUP_LOG" || true
-  fi
+  log_msg "  Enabling Tailscale Funnel on port $PORT_VAL (follow any Tailscale link shown below if prompted)..."
+  $SUDO "$TS_BIN" funnel --bg "$PORT_VAL" 2>&1 | tee -a "$SETUP_LOG" || true
   DNS_NAME="$("$TS_BIN" status --json 2>/dev/null | "$NODE_BIN" -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log((d.Self&&d.Self.DNSName||'').replace(/\.+$/,''))" 2>/dev/null || true)"
   if [ -n "$DNS_NAME" ]; then
     TS_URL="https://$DNS_NAME"
