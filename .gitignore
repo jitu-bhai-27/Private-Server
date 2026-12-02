@@ -1,0 +1,25 @@
+# Secrets & local config (NEVER commit real keys)
+.env
+.env.local
+
+# Dependencies
+node_modules/
+
+# Runtime database, user data & storage
+data/
+storage/
+recovered_*/
+companion-agent/sync-config.json
+
+# Android build intermediates (APK binary is tracked cleanly in public/downloads/)
+android-app/bin/
+android-app/*.apk
+android-app/*.idsig
+android-app/*.dex
+android-app/*.zip
+
+# Logs & OS junk
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

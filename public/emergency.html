@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Emergency Master Panel - Private Server</title>
+  <link rel="icon" type="image/svg+xml" href="/icons/icon-192.svg?v=2">
+  <link rel="stylesheet" href="/style.css?v=6.0">
+  <script src="/vendor/lucide.min.js"></script>
+  <style>
+    .emergency-banner {
+      background: #17171a;
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      padding: 16px 20px;
+      border-radius: var(--radius-lg);
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      color: var(--text-primary);
+      margin-bottom: 16px;
+      flex-wrap: wrap;
+    }
+    .badge-status {
+      padding: 3px 8px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .badge-status.active { background: var(--accent-light); color: var(--accent); }
+    .badge-status.suspended { background: var(--danger-light); color: var(--danger); }
+  </style>
+</head>
+<body style="padding: 20px; max-width: 1080px; margin: 0 auto;">
+
+  <!-- EMERGENCY AUTH LOCK -->
+  <div id="emergencyLockScreen" class="auth-wrapper" style="min-height: 85vh;">
+    <div class="auth-card" style="max-width: 460px; border-color: rgba(239, 68, 68, 0.4);">
+      <div class="auth-header">
+        <div class="auth-logo" style="background: transparent; border: none; padding: 0;">
+          <img src="/icons/icon-192.svg?v=2" alt="Private Server" style="width: 44px; height: 44px; display: block;">
+        </div>
+        <h1>Emergency Master Panel</h1>
+      </div>
+
+      <form onsubmit="unlockEmergency(event)">
+        <div class="input-group">
+          <label for="emergencyKeyInput">Master Recovery Key</label>
+          <div class="input-with-icon">
+            <i data-lucide="key" class="input-icon"></i>
+            <input type="password" id="emergencyKeyInput" placeholder="Master Recovery Key" required>
+          </div>
+        </div>
+        <button type="submit" class="btn-danger btn-block" style="margin-top: 16px;" id="unlockBtn">
+          <span>Authenticate Physical Master Key</span>
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- EMERGENCY DASHBOARD CONTENT -->
+  <div id="emergencyDashboard" style="display: none;">
+    <div class="emergency-banner">
+      <i data-lucide="shield-check" style="width: 28px; height: 28px; color: var(--accent);"></i>
+      <div>
+        <h3 style="margin: 0; font-size: 16px;">Emergency Recovery Console Active</h3>
+        <small style="color: var(--text-secondary);">Physical Host Hardware Verified</small>
+      </div>
+      <button class="btn-secondary" style="margin-left: auto;" onclick="exitEmergency()">Lock Console</button>
+    </div>
+
+    <div class="admin-section-card" style="margin-bottom: 16px;">
+      <div class="card-title-bar">
+        <div class="card-title-group">
+          <i data-lucide="archive"></i>
+          <h3>Emergency Full Data Export</h3>
+        </div>
+        <a id="emFullExportLink" href="#" class="btn-primary" style="text-decoration: none;" target="_blank">
+          <i data-lucide="download"></i> Download Full System ZIP
+        </a>
+      </div>
+    </div>
+
+    <div class="admin-section-card" style="margin-bottom: 16px;">
+      <div class="card-title-bar">
+        <div class="card-title-group">
+          <i data-lucide="users"></i>
+          <h3>Master User Control</h3>
+        </div>
+        <span class="badge" id="emUserCount">0 Accounts</span>
+      </div>
+
+      <div class="table-responsive">
+        <table class="modern-table">
+          <thead>
+            <tr>
+              <th>User Name & Email</th>
+              <th>Role</th>
+              <th>Status</th>
+              <th>Master Actions</th>
+            </tr>
+          </thead>
+          <tbody id="emUsersTable"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="admin-section-card">
+      <div class="card-title-bar" style="flex-wrap: wrap;">
+        <div class="card-title-group">
+          <i data-lucide="file-clock"></i>
+          <h3>Encrypted Audit Logs (Physical Host Access)</h3>
+        </div>
+        <div style="display: flex; gap: 8px; align-items: center;">
+          <input type="text" id="emLogFilter" placeholder="Filter logs..." oninput="filterEmergencyLogs()" style="width: 180px; height: 32px; font-size: 12px;">
+          <button class="btn-secondary" style="height: 32px;" onclick="loadEmergencyData()">Refresh</button>
+        </div>
+      </div>
+      <div class="audit-log-box" id="emAuditLogs"></div>
+    </div>
+  </div>
+
+  <!-- Password Reset Modal -->
+  <div id="emResetModal" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-box">
+          <i data-lucide="key"></i>
+          <h3>Reset User Password</h3>
+        </div>
+        <button class="btn-icon" onclick="document.getElementById('emResetModal').classList.remove('active')">&times;</button>
+      </div>
+      <form onsubmit="submitResetPassword(event)">
+        <input type="hidden" id="emResetUserId">
+        <p style="font-size: 13px; color: var(--text-secondary); margin-bottom: 12px;">Set a new password for <strong id="emResetEmail" style="color: var(--accent);"></strong></p>
+        <div class="input-group">
+          <label>New Password (min 4 chars)</label>
+          <input type="password" id="emResetPasswordInput" required minlength="4">
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary" onclick="document.getElementById('emResetModal').classList.remove('active')">Cancel</button>
+          <button type="submit" class="btn-primary">Update Password</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toastContainer" class="toast-container"></div>
+
+  <script>
+    let emToken = sessionStorage.getItem('homecloud_em_token') || null;
+    let cachedLogs = [];
+
+    document.addEventListener('DOMContentLoaded', () => {
+      lucide.createIcons();
+      if (emToken) loadEmergencyData();
+    });
+
+    function showNotice(msg, type = 'success') {
+      const box = document.getElementById('toastContainer');
+      const el = document.createElement('div');
+      el.className = 'toast ' + type;
+      el.textContent = msg;
+      box.appendChild(el);
+      setTimeout(() => el.remove(), 3000);
+    }
+
+    async function unlockEmergency(e) {
+      e.preventDefault();
+      const masterKey = document.getElementById('emergencyKeyInput').value;
+      const btn = document.getElementById('unlockBtn');
+      btn.disabled = true;
+
+      try {
+        const res = await fetch('/api/emergency/auth', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ masterKey })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showNotice(data.error || 'Access Denied', 'error');
+          return;
+        }
+        emToken = data.emergencyToken;
+        sessionStorage.setItem('homecloud_em_token', emToken);
+        loadEmergencyData();
+      } catch (err) {
+        showNotice('Only accessible directly on physical server host', 'error');
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function loadEmergencyData() {
+      try {
+        const res = await fetch('/api/emergency/data', {
+          headers: { 'x-emergency-token': emToken }
+        });
+        if (!res.ok) {
+          exitEmergency();
+          return;
+        }
+        const data = await res.json();
+        document.getElementById('emergencyLockScreen').style.display = 'none';
+        document.getElementById('emergencyDashboard').style.display = 'block';
+        document.getElementById('emFullExportLink').href = `/api/backup/export?scope=full_system&emergencyToken=${encodeURIComponent(emToken)}`;
+
+        renderUsers(data.users || []);
+        cachedLogs = data.auditLogs || [];
+        filterEmergencyLogs();
+        lucide.createIcons();
+      } catch (e) {
+        showNotice('Failed to load emergency data', 'error');
+      }
+    }
+
+    function renderUsers(users) {
+      document.getElementById('emUserCount').textContent = `${users.length} Accounts`;
+      const tbody = document.getElementById('emUsersTable');
+      tbody.innerHTML = '';
+
+      users.forEach(u => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td>
+            <strong>${escapeHtml(u.name)}</strong>
+            <div style="font-size: 12px; color: var(--text-tertiary);">${escapeHtml(u.email)}</div>
+          </td>
+          <td>
+            <select onchange="updateRole('${u.id}', this.value)" style="height: 32px; padding: 0 8px; font-size: 12px; width: auto;">
+              <option value="user" ${u.role === 'user' ? 'selected' : ''}>Regular User</option>
+              <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Administrator</option>
+            </select>
+          </td>
+          <td>
+            <span class="badge-status ${u.status || 'active'}">${u.status || 'active'}</span>
+          </td>
+          <td>
+            <div style="display: flex; gap: 8px;">
+              <button class="btn-secondary" style="height: 32px; padding: 0 10px; font-size: 12px;" onclick="openResetModal('${u.id}', '${escapeHtml(u.email)}')">Reset Password</button>
+              ${u.status === 'suspended'
+                ? `<button class="btn-primary" style="height: 32px; padding: 0 10px; font-size: 12px;" onclick="updateStatus('${u.id}', 'active')">Unsuspend</button>`
+                : `<button class="btn-danger" style="height: 32px; padding: 0 10px; font-size: 12px;" onclick="updateStatus('${u.id}', 'suspended')">Suspend</button>`}
+            </div>
+          </td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+
+    function filterEmergencyLogs() {
+      const q = (document.getElementById('emLogFilter')?.value || '').toLowerCase();
+      const filtered = q
+        ? cachedLogs.filter(l => `${l.actorEmail} ${l.actorName} ${l.action} ${l.details} ${l.targetPath} ${l.ip}`.toLowerCase().includes(q))
+        : cachedLogs;
+      renderAudit(filtered);
+    }
+
+    function renderAudit(logs) {
+      const box = document.getElementById('emAuditLogs');
+      box.innerHTML = '';
+      if (!logs || logs.length === 0) {
+        box.innerHTML = '<div style="padding: 16px; color: var(--text-tertiary); font-size: 13px;">No audit records match filter.</div>';
+        return;
+      }
+      logs.forEach(l => {
+        const item = document.createElement('div');
+        item.className = 'audit-log-row';
+        const denied = l.status === 'DENIED' || l.status === 'BLOCKED';
+        item.innerHTML = `
+          <div class="audit-log-top">
+            <span class="audit-action-tag ${denied ? 'audit-status-denied' : ''}">[${escapeHtml(l.action)}] ${escapeHtml(l.status || '')}</span>
+            <span class="mono" style="color: var(--text-tertiary);">${new Date(l.timestamp).toLocaleString()}</span>
+          </div>
+          <div style="color: var(--text-primary);">${escapeHtml(l.details)}</div>
+          <div class="mono" style="color: var(--text-tertiary); font-size: 11px;">
+            Actor: ${escapeHtml(l.actorName || 'System')} (${escapeHtml(l.actorEmail || '')}) · IP: ${escapeHtml(l.ip || '')}
+          </div>
+        `;
+        box.appendChild(item);
+      });
+    }
+
+    function openResetModal(id, email) {
+      document.getElementById('emResetUserId').value = id;
+      document.getElementById('emResetEmail').textContent = email;
+      document.getElementById('emResetPasswordInput').value = '';
+      document.getElementById('emResetModal').classList.add('active');
+    }
+
+    async function submitResetPassword(e) {
+      e.preventDefault();
+      const userId = document.getElementById('emResetUserId').value;
+      const newPassword = document.getElementById('emResetPasswordInput').value;
+      document.getElementById('emResetModal').classList.remove('active');
+      await sendAction({ action: 'reset_password', userId, newPassword });
+    }
+
+    async function updateRole(userId, newRole) {
+      await sendAction({ action: 'change_role', userId, newRole });
+    }
+
+    async function updateStatus(userId, newStatus) {
+      await sendAction({ action: 'change_status', userId, newStatus });
+    }
+
+    async function sendAction(payload) {
+      const res = await fetch('/api/emergency/user-action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-emergency-token': emToken },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (res.ok) {
+        showNotice(data.message || 'Action executed', 'success');
+        loadEmergencyData();
+      } else {
+        showNotice(data.error || 'Action failed', 'error');
+      }
+    }
+
+    function exitEmergency() {
+      sessionStorage.removeItem('homecloud_em_token');
+      location.reload();
+    }
+
+    function escapeHtml(str) {
+      return (str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+  </script>
+</body>
+</html>

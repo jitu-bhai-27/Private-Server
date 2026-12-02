@@ -1,0 +1,1372 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Private Server</title>
+  <meta name="description" content="Encrypted Private Server & Live Device Sync Vault">
+  <link rel="manifest" href="/manifest.json">
+  <meta name="theme-color" content="#09090b">
+  <link rel="icon" type="image/svg+xml" href="/icons/icon-192.svg?v=2">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css?v=6.0">
+  <script src="/vendor/lucide.min.js"></script>
+</head>
+<body>
+
+  <!-- ================= AUTH VIEW ================= -->
+  <div id="authView" class="auth-wrapper">
+    <div class="auth-card">
+      <div class="auth-header">
+        <div class="auth-logo" style="background: transparent; border: none; padding: 0;">
+          <img src="/icons/icon-192.svg?v=2" alt="Private Server" style="width: 48px; height: 48px; display: block;">
+        </div>
+        <h1>Private Server</h1>
+      </div>
+
+      <form id="loginForm" class="auth-form" onsubmit="handleLogin(event)">
+        <div class="input-group">
+          <label for="loginIdentifier">Email Address</label>
+          <div class="input-with-icon">
+            <i data-lucide="mail" class="input-icon"></i>
+            <input type="email" id="loginIdentifier" placeholder="Email address" required autocomplete="email">
+          </div>
+        </div>
+
+        <div class="input-group">
+          <label for="loginPassword">Password</label>
+          <div class="input-with-icon">
+            <i data-lucide="lock" class="input-icon"></i>
+            <input type="password" id="loginPassword" placeholder="Password" required autocomplete="current-password">
+          </div>
+        </div>
+
+        <button type="submit" class="btn-primary btn-block" id="loginSubmitBtn">
+          <span>Sign In</span>
+          <i data-lucide="arrow-right"></i>
+        </button>
+      </form>
+
+      <form id="otpForm" class="auth-form" style="display: none;" onsubmit="handleVerifyOtp(event)">
+        <div style="background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.85rem; font-size: 0.82rem; color: var(--text-secondary); text-align: center;">
+          <strong id="otpTargetEmail" style="color: var(--accent);"></strong>
+        </div>
+
+        <div class="input-group">
+          <label for="otpCodeInput">OTP Code</label>
+          <div class="input-with-icon">
+            <i data-lucide="key" class="input-icon"></i>
+            <input type="text" id="otpCodeInput" placeholder="6-digit OTP" required maxlength="6" style="letter-spacing: 5px; font-weight: 700; text-align: center;">
+          </div>
+        </div>
+
+        <button type="submit" class="btn-primary btn-block" id="otpSubmitBtn">
+          <span>Verify OTP</span>
+        </button>
+
+        <button type="button" class="btn-secondary btn-block" onclick="cancelOtpLogin()">
+          <span>Cancel</span>
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ================= MAIN APP VIEW ================= -->
+  <div id="appView" class="app-container" style="display: none;">
+
+    <!-- DESKTOP SIDEBAR -->
+    <aside class="desktop-sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-icon-box" style="background: transparent; border: none; padding: 0;">
+          <img src="/icons/icon-192.svg?v=2" alt="Private Server" style="width: 34px; height: 34px; display: block;">
+        </div>
+        <div class="brand-info">
+          <h2>Private Server</h2>
+          <span class="status-pill"><span class="dot-live"></span> Active</span>
+        </div>
+      </div>
+
+      <div class="storage-widget">
+        <div class="storage-widget-header">
+          <span>Server Disk</span>
+          <span id="storagePercentText">0%</span>
+        </div>
+        <div class="progress-bar">
+          <div class="progress-fill" id="storageProgressBar" style="width: 0%;"></div>
+        </div>
+        <div class="storage-numbers">
+          <span id="storageUsedText">0 GB</span> / <span id="storageTotalText">100 GB</span>
+        </div>
+        <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border);">
+          <div class="storage-widget-header">
+            <span>My Allotted Space</span>
+            <span id="myQuotaPercentText" class="mono">0%</span>
+          </div>
+          <div class="progress-bar">
+            <div class="progress-fill" id="myQuotaProgressBar" style="width: 0%;"></div>
+          </div>
+          <div class="storage-numbers mono">
+            <span id="myQuotaUsedText">0 B</span> / <span id="myQuotaTotalText">5 GB</span>
+          </div>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav">
+        <div class="nav-section-label">SPACES</div>
+        <button class="nav-item active" data-tab="files" onclick="switchTab('shared')">
+          <i data-lucide="folder"></i>
+          <span>Files</span>
+        </button>
+        <button class="nav-item" data-tab="chat" onclick="switchTab('chat')">
+          <i data-lucide="message-square"></i>
+          <span>Encrypted Chat</span>
+        </button>
+
+        <div class="nav-section-label">DEVICES & SYNC</div>
+        <button class="nav-item" data-tab="devices" onclick="switchTab('devices')">
+          <i data-lucide="smartphone"></i>
+          <span>Connected Devices</span>
+        </button>
+
+        <div id="adminNavSection" style="display: none;">
+          <div class="nav-section-label">ADMINISTRATION</div>
+          <button class="nav-item" data-tab="admin" onclick="switchTab('admin')">
+            <i data-lucide="shield"></i>
+            <span>Admin Center</span>
+            <span class="admin-badge">Admin</span>
+          </button>
+        </div>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="user-card" onclick="openProfileAvatarModal()" style="cursor: pointer;" title="Upload or Change Profile Photo">
+          <div class="user-avatar" id="userAvatarText">A</div>
+          <div class="user-details">
+            <span class="user-name" id="userFullNameText">Admin</span>
+            <span class="user-role" id="userRoleBadge">Admin</span>
+          </div>
+        </div>
+        <div style="display: flex; gap: 4px;">
+          <button class="btn-icon" onclick="openActiveSessionsModal()" title="Active Sessions">
+            <i data-lucide="monitor-smartphone"></i>
+          </button>
+          <button class="btn-icon" onclick="handleLogout()" title="Sign Out">
+            <i data-lucide="log-out"></i>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- MAIN CONTENT -->
+    <main class="main-content">
+      
+      <header class="top-app-bar">
+        <div class="app-bar-left">
+          <div class="mobile-brand-title">
+            <img src="/icons/icon-192.svg?v=2" alt="Private Server" style="width: 24px; height: 24px; display: block;">
+            <span id="mobileHeaderTitle">Shared Files</span>
+          </div>
+          <nav class="breadcrumb-container" id="breadcrumbsNav"></nav>
+        </div>
+
+        <div class="app-bar-actions">
+          <div class="search-box" id="headerSearchBox">
+            <i data-lucide="search" class="search-icon"></i>
+            <input type="text" id="searchInput" placeholder="Search current folder..." oninput="handleSearch(this.value)">
+          </div>
+
+          <button class="btn-icon mobile-only-btn" id="mobileSearchToggleBtn" onclick="toggleMobileSearch()">
+            <i data-lucide="search"></i>
+          </button>
+
+          <button class="btn-secondary desktop-only-action" onclick="openMobilePreviewModal()">
+            <i data-lucide="link"></i>
+            <span class="btn-label">Phone Link</span>
+          </button>
+
+          <button class="btn-icon mobile-only-btn" onclick="openActiveSessionsModal()">
+            <i data-lucide="monitor-smartphone"></i>
+          </button>
+
+          <button type="button" class="btn-icon mobile-only-btn profile-avatar-btn" id="mobileUserAvatarBtn" onclick="openProfileAvatarModal()" title="Profile Photo">
+            <span id="mobileUserAvatarInner"></span>
+          </button>
+
+          <button class="btn-icon" onclick="toggleViewMode()" id="btnToggleView">
+            <i data-lucide="layout-grid" id="viewModeIcon"></i>
+          </button>
+
+          <button class="btn-secondary desktop-only-action" onclick="openNewFolderModal()" id="btnNewFolder">
+            <i data-lucide="folder-plus"></i>
+            <span class="btn-label">New Folder</span>
+          </button>
+
+          <!-- Upload Split Dropdown Button (Desktop) -->
+          <div class="upload-dropdown-wrapper desktop-only-action" style="position: relative;">
+            <button class="btn-primary" onclick="toggleUploadMenu(event)" id="btnUploadFiles">
+              <i data-lucide="upload"></i>
+              <span class="btn-label">Upload</span>
+              <i data-lucide="chevron-down" style="width: 14px; height: 14px; margin-left: 2px;"></i>
+            </button>
+            <div id="uploadDropdownMenu" class="context-menu-popover" style="display: none; position: absolute; right: 0; top: 110%; width: 175px;">
+              <button class="context-menu-item" onclick="triggerFilesUpload()">
+                <i data-lucide="file-plus"></i> Upload Files
+              </button>
+              <button class="context-menu-item" onclick="triggerFolderUpload()">
+                <i data-lucide="folder-plus"></i> Upload Folder
+              </button>
+            </div>
+          </div>
+
+          <button class="btn-icon mobile-only-btn" onclick="handleLogout()" title="Sign Out">
+            <i data-lucide="log-out"></i>
+          </button>
+        </div>
+      </header>
+
+      <!-- MOBILE EXPLORER BAR (Back Navigation, New Folder, Upload & Search on Phone) -->
+      <div id="mobileExplorerBar" class="mobile-explorer-bar">
+        <div class="mobile-explorer-top">
+          <button type="button" class="mobile-path-pill" id="mobileBackBtn" onclick="navigateBackOneLevel()">
+            <i data-lucide="arrow-left" id="mobileBackIcon" style="width: 15px; height: 15px; display: none;"></i>
+            <i data-lucide="folder-open" id="mobilePathIcon" style="width: 15px; height: 15px; color: var(--accent);"></i>
+            <span id="mobileCurrentPathText">Root</span>
+          </button>
+          <div class="mobile-explorer-actions" id="mobileExplorerButtons">
+            <button type="button" class="btn-secondary" onclick="openNewFolderModal()" title="New Folder">
+              <i data-lucide="folder-plus"></i>
+              <span>Folder</span>
+            </button>
+            <div class="upload-dropdown-wrapper" style="position: relative;">
+              <button type="button" class="btn-primary" onclick="toggleMobileUploadMenu(event)" id="btnMobileUpload">
+                <i data-lucide="upload"></i>
+                <span>Upload</span>
+              </button>
+              <div id="mobileUploadDropdownMenu" class="context-menu-popover" style="display: none; position: absolute; right: 0; top: calc(100% + 6px); width: 175px;">
+                <button class="context-menu-item" onclick="triggerFilesUpload()">
+                  <i data-lucide="file-plus"></i> Upload Files
+                </button>
+                <button class="context-menu-item" onclick="triggerFolderUpload()">
+                  <i data-lucide="folder-plus"></i> Upload Folder
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div id="mobileSearchRow" class="mobile-search-row">
+          <i data-lucide="search" class="search-icon"></i>
+          <input type="text" id="mobileSearchInput" placeholder="Search current folder..." oninput="syncAndSearch(this.value)">
+        </div>
+      </div>
+
+      <!-- UNIFIED FILES SPACE SWITCHER (Shared / Private / Shared Access) -->
+      <div id="filesScopeSwitcher" class="files-scope-switcher">
+        <button type="button" class="scope-pill active" data-subscope="shared" onclick="switchTab('shared')">
+          <i data-lucide="folder-symlink"></i> Shared
+        </button>
+        <button type="button" class="scope-pill" data-subscope="private" onclick="switchTab('private')">
+          <i data-lucide="vault"></i> Private
+        </button>
+        <button type="button" class="scope-pill" data-subscope="shared_with_me" onclick="switchTab('shared_with_me')">
+          <i data-lucide="users"></i> Access
+        </button>
+      </div>
+
+      <!-- TAB 1: FILES EXPLORER -->
+      <div id="filesTabContent" class="tab-content active">
+        <div id="userQuotaBanner" class="user-quota-banner" style="display: none;">
+          <div class="user-quota-banner-top">
+            <span class="user-quota-label"><i data-lucide="hard-drive" style="width: 14px; height: 14px; color: var(--accent);"></i> My Allotted Private Space</span>
+            <span id="bannerQuotaSummary" class="mono" style="font-size: 12px; color: var(--text-primary);">0 B / 5 GB (0%)</span>
+          </div>
+          <div class="progress-bar" style="height: 5px; margin: 6px 0 4px;">
+            <div class="progress-fill" id="bannerQuotaBar" style="width: 0%;"></div>
+          </div>
+          <div class="user-quota-sub mono" id="bannerQuotaRemaining">5 GB remaining</div>
+        </div>
+
+        <div id="dropZone" class="drop-zone" ondragover="handleDragOver(event)" ondragleave="handleDragLeave(event)" ondrop="handleDrop(event)">
+          <div class="drop-zone-content">
+            <i data-lucide="upload-cloud"></i>
+          </div>
+        </div>
+
+        <div id="filesContainer" class="files-grid"></div>
+
+        <div id="emptyState" class="empty-state" style="display: none; padding: 4rem 1rem; text-align: center;">
+          <p style="color: var(--text-tertiary); font-size: 0.9rem;">Empty</p>
+        </div>
+      </div>
+
+      <!-- TAB 2: SHARED ACCESS (Folders & Linked Devices shared by other users) -->
+      <div id="sharedWithMeTabContent" class="tab-content" style="display: none;">
+        <div class="admin-dashboard">
+          <div class="dashboard-header">
+            <div>
+              <h2>Shared Access</h2>
+            </div>
+          </div>
+
+          <div class="admin-section-card">
+            <div class="card-title-bar">
+              <div class="card-title-group">
+                <i data-lucide="folder-lock"></i>
+                <h3>Shared Private Folders</h3>
+              </div>
+            </div>
+            <div id="sharedWithMeContainer" class="files-grid"></div>
+          </div>
+
+          <div class="admin-section-card">
+            <div class="card-title-bar">
+              <div class="card-title-group">
+                <i data-lucide="smartphone"></i>
+                <h3>Shared Linked Devices</h3>
+              </div>
+            </div>
+            <div id="sharedDevicesContainer" class="devices-grid"></div>
+          </div>
+
+          <div id="sharedDeviceExplorerHost"></div>
+        </div>
+      </div>
+
+      <!-- TAB 4: CONNECTED DEVICES (MOBILE, PC, MAC, LAPTOPS) -->
+      <div id="devicesTabContent" class="tab-content" style="display: none;">
+        <div class="admin-dashboard">
+          <div class="dashboard-header">
+            <div>
+              <h2>Connected Devices</h2>
+            </div>
+            <div class="header-actions-group">
+              <button class="btn-primary" onclick="openPairDeviceModal()">
+                <i data-lucide="plus"></i> Link Device
+              </button>
+            </div>
+          </div>
+
+          <!-- Device Selector & Explorer -->
+          <div class="admin-section-card">
+            <div class="card-title-bar">
+              <div class="card-title-group">
+                <i data-lucide="cpu"></i>
+                <h3>Linked Devices</h3>
+              </div>
+            </div>
+            <div id="devicesListContainer" class="devices-grid"></div>
+          </div>
+
+          <!-- Active Device File Explorer -->
+          <div id="devicesExplorerHost">
+          <div id="activeDeviceExplorerCard" class="admin-section-card" style="display: none;">
+            <div class="card-title-bar" style="flex-wrap: wrap; gap: 10px;">
+              <div class="card-title-group">
+                <i data-lucide="folder-tree"></i>
+                <h3 id="activeDeviceExplorerTitle">Device Files</h3>
+                <button type="button" id="btnRenameActiveDevice" class="btn-icon" style="width: 28px; height: 28px;" onclick="openActiveDeviceRenameModal()" title="Rename Device">
+                  <i data-lucide="pencil" style="width: 13px; height: 13px;"></i>
+                </button>
+                <span id="activeDeviceBadge" class="status-pill" style="margin-left: 4px;"></span>
+              </div>
+              <div class="device-actions-grid">
+                <button id="btnDeviceFullFs" class="btn-primary" onclick="triggerDeviceFullFileManager()">
+                  <i data-lucide="hard-drive"></i> Full File Manager
+                </button>
+                <button id="btnDeviceLiveFolder" class="btn-secondary" onclick="triggerDeviceFolderSync()">
+                  <i data-lucide="folder-plus"></i> Add Live Folder
+                </button>
+                <button id="btnToggleDevicePause" class="btn-secondary" onclick="toggleActiveDevicePause()">
+                  <i data-lucide="pause-circle"></i> Pause Sync
+                </button>
+                <button class="btn-secondary" onclick="document.getElementById('deviceFileInput').click()">
+                  <i data-lucide="upload"></i> Upload Files
+                </button>
+                <button class="btn-secondary" onclick="openDeviceNewFolderModal()">
+                  <i data-lucide="folder-plus"></i> New Folder
+                </button>
+                <button class="btn-secondary" onclick="openDeviceShareModal()">
+                  <i data-lucide="share-2"></i> Share Access
+                </button>
+                <button class="btn-icon" onclick="handleDeleteActiveDevice()" style="color: var(--danger);">
+                  <i data-lucide="unlink"></i>
+                </button>
+              </div>
+            </div>
+
+            <div id="activeDeviceInfoStrip" style="display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--text-secondary);"></div>
+
+            <!-- Device Subfolder Breadcrumbs + Current Folder Search -->
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 0 10px; margin-bottom: 12px; border-bottom: 1px solid var(--border);">
+              <div id="deviceBreadcrumbs" class="breadcrumbs"></div>
+              <div style="position: relative; width: 210px; flex-shrink: 0;">
+                <i data-lucide="search" class="search-icon"></i>
+                <input type="text" id="deviceSearchInput" placeholder="Search current folder..." oninput="handleDeviceSearch(this.value)" style="padding-left: 34px; height: 34px; font-size: 13px;">
+              </div>
+            </div>
+
+            <!-- Device File Grid -->
+            <div id="deviceFilesContainer" class="files-grid"></div>
+          </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 5: ADMIN CENTER -->
+      <div id="adminTabContent" class="tab-content" style="display: none;">
+        <div class="admin-dashboard">
+          <div class="dashboard-header">
+            <div>
+              <h2>Admin Center</h2>
+            </div>
+            <div class="header-actions-group">
+              <button class="btn-secondary" onclick="openServerLimitsModal()">
+                <i data-lucide="sliders"></i> Server Limits
+              </button>
+              <button class="btn-primary" onclick="openCreateUserModal()">
+                <i data-lucide="user-plus"></i> Add User
+              </button>
+            </div>
+          </div>
+
+          <!-- Real-Time Host & Server Resource Telemetry -->
+          <div class="telemetry-grid">
+            <div class="telemetry-card">
+              <div class="telemetry-top-row">
+                <span class="telemetry-label">Laptop Disk Storage</span>
+                <i data-lucide="hard-drive" class="telemetry-icon-inline"></i>
+              </div>
+              <span class="telemetry-val mono" id="statHostDisk">0 / 0 GB</span>
+              <span class="telemetry-sub mono" id="statHostDiskAvail">Available: 0 GB</span>
+              <div class="mini-progress-bar"><div class="mini-progress-fill" id="statHostDiskBar" style="width: 0%;"></div></div>
+            </div>
+
+            <div class="telemetry-card">
+              <div class="telemetry-top-row">
+                <span class="telemetry-label">Server Allotted Space</span>
+                <i data-lucide="database" class="telemetry-icon-inline"></i>
+              </div>
+              <span class="telemetry-val mono" id="statServerDisk">0 / 100 GB</span>
+              <span class="telemetry-sub mono" id="statServerDiskAvail">Available: 100 GB</span>
+              <div class="mini-progress-bar"><div class="mini-progress-fill" id="statServerDiskBar" style="width: 0%;"></div></div>
+            </div>
+
+            <div class="telemetry-card">
+              <div class="telemetry-top-row">
+                <span class="telemetry-label">Laptop Physical RAM</span>
+                <i data-lucide="memory-stick" class="telemetry-icon-inline"></i>
+              </div>
+              <span class="telemetry-val mono" id="statHostRam">0 / 0 GB</span>
+              <span class="telemetry-sub mono" id="statHostRamAvail">Available: 0 GB</span>
+              <div class="mini-progress-bar"><div class="mini-progress-fill" id="statHostRamBar" style="width: 0%;"></div></div>
+            </div>
+
+            <div class="telemetry-card">
+              <div class="telemetry-top-row">
+                <span class="telemetry-label">Server Allotted RAM</span>
+                <i data-lucide="activity" class="telemetry-icon-inline"></i>
+              </div>
+              <span class="telemetry-val mono" id="statServerRam">0 / 1024 MB</span>
+              <span class="telemetry-sub mono" id="statServerRamAvail">Available: 1024 MB</span>
+              <div class="mini-progress-bar"><div class="mini-progress-fill" id="statServerRamBar" style="width: 0%;"></div></div>
+            </div>
+
+            <div class="telemetry-card">
+              <div class="telemetry-top-row">
+                <span class="telemetry-label">CPU Health &amp; Cores</span>
+                <i data-lucide="cpu" class="telemetry-icon-inline"></i>
+              </div>
+              <span class="telemetry-val mono" id="statCpuPerf">0% · Healthy</span>
+              <span class="telemetry-sub mono" id="statCpuCores">Used: 0 · Avail: 0</span>
+              <span class="telemetry-sub mono" id="statCpuModel">-</span>
+            </div>
+
+            <div class="telemetry-card">
+              <div class="telemetry-top-row">
+                <span class="telemetry-label">Bandwidth (Up / Down)</span>
+                <i data-lucide="gauge" class="telemetry-icon-inline"></i>
+              </div>
+              <span class="telemetry-val mono" id="statNetLive">↑ 0 KB/s · ↓ 0 KB/s</span>
+              <span class="telemetry-sub mono" id="statNetPeak">Max ↑ 0 · ↓ 0</span>
+              <span class="telemetry-sub mono" id="statNetNic">-</span>
+            </div>
+
+            <div class="telemetry-card">
+              <div class="telemetry-top-row">
+                <span class="telemetry-label">Server Uptime &amp; Latency</span>
+                <i data-lucide="clock" class="telemetry-icon-inline"></i>
+              </div>
+              <span class="telemetry-val mono" id="statUptime">0 hrs</span>
+              <span class="telemetry-sub mono" id="statHostname">-</span>
+              <span class="telemetry-sub mono" id="statLoopLag">Lag: 0 ms</span>
+            </div>
+          </div>
+
+          <!-- Granular Per-User Controls Table + Mobile Cards -->
+          <div class="admin-section-card">
+            <div class="card-title-bar">
+              <div class="card-title-group">
+                <i data-lucide="users"></i>
+                <h3>User Accounts &amp; Permissions</h3>
+              </div>
+            </div>
+            <div class="table-responsive">
+              <table class="modern-table">
+                <thead>
+                  <tr>
+                    <th>User</th>
+                    <th>Role</th>
+                    <th>Status</th>
+                    <th>OTP</th>
+                    <th>Public Shared Access</th>
+                    <th>Allotted vs Used Space</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="usersTableBody"></tbody>
+              </table>
+            </div>
+            <div id="mobileUsersContainer" class="mobile-users-cards"></div>
+          </div>
+
+          <!-- Complete Encrypted Audit Logs -->
+          <div class="admin-section-card">
+            <div class="card-title-bar" style="flex-wrap: wrap;">
+              <div class="card-title-group">
+                <i data-lucide="file-clock"></i>
+                <h3>Audit Logs</h3>
+              </div>
+              <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                <input type="text" id="adminLogSearch" placeholder="Filter email, action, IP..." oninput="loadAdminLogs()" style="width: 200px; height: 32px; font-size: 12px;">
+                <button class="btn-secondary" style="height: 32px; padding: 0 10px; font-size: 12px;" onclick="loadAdminLogs()">
+                  <i data-lucide="refresh-cw"></i> Refresh
+                </button>
+              </div>
+            </div>
+            <div id="adminAuditLogsList" class="audit-log-box"></div>
+          </div>
+
+        </div>
+      </div>
+
+      <!-- TAB 6: END-TO-END ENCRYPTED CHAT & MULTIPLE SELF-CHATS / NOTES -->
+      <div id="chatTabContent" class="tab-content chat-tab-shell" style="display: none;">
+        <div class="admin-dashboard chat-dashboard-shell">
+          <div class="dashboard-header chat-top-header">
+            <div>
+              <h2>Encrypted Chat &amp; Notes</h2>
+            </div>
+            <div class="header-actions-group" id="chatHeaderButtons">
+              <button class="btn-secondary" onclick="openNewSelfChatModal()">
+                <i data-lucide="notebook-pen"></i> Self-Chat
+              </button>
+              <button class="btn-secondary" onclick="openNewGroupChatModal()">
+                <i data-lucide="users"></i> New Group
+              </button>
+              <button class="btn-primary" onclick="openNewDirectChatModal()">
+                <i data-lucide="user-plus"></i> New Chat
+              </button>
+            </div>
+          </div>
+
+          <!-- Active E2EE Chat Workspace (Auto-Unlocked E2EE, No Passphrase Required) -->
+          <div id="chatWorkspaceCard" class="chat-workspace">
+            <div class="chat-threads-panel" id="chatThreadsPanel">
+              <div class="chat-panel-top">
+                <span style="font-weight: 600; font-size: 13px;">Conversations &amp; Groups</span>
+                <span class="badge active" style="font-size: 10.5px;">E2EE Active</span>
+              </div>
+              <div id="chatThreadsList" class="chat-threads-list"></div>
+            </div>
+
+            <div class="chat-conversation-panel" id="chatConversationPanel">
+              <div id="chatEmptyPane" style="padding: 40px 16px; text-align: center; color: var(--text-tertiary); font-size: 13px;">
+                Select a conversation or create a Self-Chat, Direct Chat, or Group
+              </div>
+
+              <div id="chatActivePane" style="display: none; flex-direction: column; height: 100%; min-height: 0;">
+                <div class="chat-conv-header" id="chatConvHeader">
+                  <div style="display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1;">
+                    <button type="button" class="btn-icon mobile-only-btn" onclick="backToChatThreadList()">
+                      <i data-lucide="arrow-left"></i>
+                    </button>
+                    <div class="chat-dp-circle" id="activeChatDp"></div>
+                    <div style="min-width: 0; cursor: pointer;" onclick="if(state.activeChatThread?.type==='group') openGroupSettingsModal()">
+                      <div id="activeChatTitle" style="font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Chat</div>
+                      <div id="activeChatSubtitle" class="mono" style="font-size: 11px; color: var(--accent); line-height: 1.28;">E2EE</div>
+                    </div>
+                  </div>
+                  <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0;">
+                    <button type="button" class="btn-icon" id="btnGroupSettings" style="display: none;" onclick="openGroupSettingsModal()" title="Group Settings">
+                      <i data-lucide="settings"></i>
+                    </button>
+                    <button type="button" class="btn-icon" onclick="deleteActiveChatThread()" title="Delete Chat" style="color: var(--danger);">
+                      <i data-lucide="trash-2"></i>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Long-press Multi-Select Action Bar -->
+                <div class="chat-selection-bar" id="chatSelectionBar" style="display: none;">
+                  <div style="display: flex; align-items: center; gap: 8px;">
+                    <button type="button" class="btn-icon" onclick="exitChatSelectionMode()" title="Cancel Selection">
+                      <i data-lucide="x"></i>
+                    </button>
+                    <span id="chatSelectCount" style="font-weight: 600; font-size: 13.5px;">0 selected</span>
+                  </div>
+                  <button type="button" class="btn-danger" style="height: 32px; padding: 0 12px; font-size: 12.5px;" onclick="deleteSelectedChatMessages()">
+                    <i data-lucide="trash-2"></i> Delete
+                  </button>
+                </div>
+
+                <div id="chatMessagesFeed" class="chat-messages-feed"></div>
+
+                <!-- WhatsApp-style Pending Multi-File Staging Tray -->
+                <div id="chatPendingTray" class="chat-pending-tray" style="display: none;"></div>
+
+                <form class="chat-composer" onsubmit="handleSendChatMessage(event)">
+                  <input type="file" id="chatAttachmentInput" multiple style="display: none;" onchange="stageChatAttachments(this.files)">
+                  <button type="button" class="btn-icon" id="btnChatAttach" onclick="document.getElementById('chatAttachmentInput').click()" title="Attach Photos, Videos, Audio, or Files">
+                    <i data-lucide="paperclip"></i>
+                  </button>
+                  <textarea id="chatMessageInput" rows="1" placeholder="Type a message..." autocomplete="off"></textarea>
+                  <button type="submit" class="btn-primary" id="btnChatSend" style="height: 38px; padding: 0 14px; flex-shrink: 0;">
+                    <i data-lucide="send"></i>
+                  </button>
+                </form>
+                <div id="chatReadOnlyBanner" style="display: none; padding: 10px 14px; text-align: center; font-size: 12.5px; color: var(--text-tertiary); border-top: 1px solid var(--border); background: var(--bg-subtle);">
+                  Only group admins can send messages
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </main>
+
+    <!-- MOBILE BOTTOM NAVIGATION -->
+    <nav class="mobile-bottom-nav">
+      <button class="mobile-nav-item active" data-tab="files" onclick="switchTab('shared')">
+        <i data-lucide="folder"></i>
+        <span>Files</span>
+      </button>
+      <button class="mobile-nav-item" data-tab="chat" onclick="switchTab('chat')">
+        <i data-lucide="message-square"></i>
+        <span>Chat</span>
+      </button>
+      <button class="mobile-nav-item" data-tab="devices" onclick="switchTab('devices')">
+        <i data-lucide="smartphone"></i>
+        <span>Devices</span>
+      </button>
+      <button class="mobile-nav-item" id="mobileAdminNavItem" data-tab="admin" onclick="switchTab('admin')" style="display: none;">
+        <i data-lucide="shield"></i>
+        <span>Admin</span>
+      </button>
+    </nav>
+
+  </div>
+
+  <!-- ================= FLOATING CONTEXT MENU (NO UGLY PROMPTS!) ================= -->
+  <div id="contextMenuPopover" class="context-menu-popover" style="display: none;">
+    <!-- Injected dynamically based on item clicked -->
+  </div>
+
+  <!-- ================= MODALS ================= -->
+
+  <!-- Mobile Connection Links Modal (Zero external IP leak) -->
+  <div id="mobilePreviewModal" class="modal-overlay">
+    <div class="modal-card" style="text-align: center;">
+      <div class="modal-header">
+        <div class="modal-title-box">
+          <i data-lucide="smartphone" style="color: var(--accent);"></i>
+          <h3>Phone Connection Links</h3>
+        </div>
+        <button class="btn-icon" onclick="closeModal('mobilePreviewModal')">&times;</button>
+      </div>
+
+      <div class="input-group" style="text-align: left; margin-bottom: 1rem;">
+        <label>Direct Link</label>
+        <div style="display: flex; gap: 0.5rem;">
+          <input type="text" id="mobileUrlInput" readonly style="color: var(--accent); font-weight: 600;">
+          <button class="btn-secondary" onclick="copyMobileUrl()">Copy</button>
+        </div>
+      </div>
+
+      <div id="mobileAllUrlsList" style="display: grid; gap: 8px; text-align: left; font-size: 13px;"></div>
+    </div>
+  </div>
+
+  <!-- Active Login Sessions Modal (View & Terminate Remote Sessions) -->
+  <div id="activeSessionsModal" class="modal-overlay">
+    <div class="modal-card" style="max-width: 520px;">
+      <div class="modal-header">
+        <div class="modal-title-box">
+          <i data-lucide="monitor-smartphone" style="color: var(--accent);"></i>
+          <h3>Active Sessions</h3>
+        </div>
+        <button class="btn-icon" onclick="closeModal('activeSessionsModal')">&times;</button>
+      </div>
+      <div id="activeSessionsList" class="audit-log-box" style="max-height: 320px; margin-bottom: 14px;"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn-secondary" onclick="closeModal('activeSessionsModal')">Close</button>
+        <button type="button" class="btn-danger" style="background: #ef4444; color: #fff;" onclick="revokeAllOtherSessions()">End Other Sessions</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Server Resource Limits Modal (Admin) -->
+  <div id="serverLimitsModal" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-box">
+          <i data-lucide="sliders" style="color: var(--accent);"></i>
+          <h3>Server Resource Allocation</h3>
+        </div>
+        <button class="btn-icon" onclick="closeModal('serverLimitsModal')">&times;</button>
+      </div>
+      <form onsubmit="handleSaveServerLimits(event)">
+        <div class="input-group">
+          <label for="srvStorageLimitInput">Allotted Storage Space (GB)</label>
+          <input type="number" id="srvStorageLimitInput" min="1" step="1" required>
+        </div>
+        <div class="input-group" style="margin-top: 0.75rem;">
+          <label for="srvRamLimitInput">Allotted RAM Limit (MB)</label>
+          <input type="number" id="srvRamLimitInput" min="128" step="128" required>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary" onclick="closeModal('serverLimitsModal')">Cancel</button>
+          <button type="submit" class="btn-primary">Save Limits</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Adjust Private Quota Modal -->
+  <div id="editQuotaModal" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-box">
+          <i data-lucide="hard-drive"></i>
+          <h3>Private Storage Limit</h3>
+        </div>
+        <button class="btn-icon" onclick="closeModal('editQuotaModal')">&times;</button>
+      </div>
+      <form onsubmit="handleSaveQuota(event)">
+        <input type="hidden" id="quotaUserId">
+        <div style="margin-bottom: 1rem;">
+          <strong id="quotaUserEmail" style="color: var(--accent);"></strong>
+        </div>
+        <div class="input-group">
+          <label for="quotaLimitInput">Private Vault Quota (MB)</label>
+          <input type="number" id="quotaLimitInput" min="500" step="500" required>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary" onclick="closeModal('editQuotaModal')">Cancel</button>
+          <button type="submit" class="btn-primary">Update Limit</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Folder Password Unlock Modal -->
+  <div id="unlockFolderModal" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-box">
+          <i data-lucide="lock" style="color: var(--accent);"></i>
+          <h3>Locked Folder</h3>
+        </div>
+        <button class="btn-icon" onclick="closeModal('unlockFolderModal')">&times;</button>
+      </div>
+      <form onsubmit="handleVerifyFolderPassword(event)">
+        <div class="input-group">
+          <label for="folderUnlockPassword">Folder Password</label>
+          <input type="password" id="folderUnlockPassword" required autofocus>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary" onclick="closeModal('unlockFolderModal')">Cancel</button>
+          <button type="submit" class="btn-primary">Unlock</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Set Folder Password Modal -->
+  <div id="setFolderPasswordModal" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-box">
+          <i data-lucide="key"></i>
+          <h3>Folder Password</h3>
+        </div>
+        <button class="btn-icon" onclick="closeModal('setFolderPasswordModal')">&times;</button>
+      </div>
+      <form onsubmit="handleSaveFolderPassword(event)">
+        <input type="hidden" id="pwdTargetScope">
+        <input type="hidden" id="pwdTargetPath">
+        <div class="modal-info-banner">
+          <div id="pwdTargetFolderDisplay" style="font-size: 14px; font-weight: 600; color: var(--accent); word-break: break-all;"></div>
+        </div>
+        <div class="input-group">
+          <label for="folderNewPassword">Folder Password</label>
+          <input type="password" id="folderNewPassword">
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary" onclick="closeModal('setFolderPasswordModal')">Cancel</button>
+          <button type="submit" class="btn-primary">Save Password</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Share Private Folder Modal -->
+  <div id="shareFolderModal" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-box">
+          <i data-lucide="share-2"></i>
+          <h3>Share Private Folder</h3>
+        </div>
+        <button class="btn-icon" onclick="closeModal('shareFolderModal')">&times;</button>
+      </div>
+      <form onsubmit="handleSaveSharePermissions(event)">
+        <input type="hidden" id="shareTargetPath">
+        <div class="input-group" style="margin-bottom: 10px;">
+          <label for="shareFolderUserSearch">User Name</label>
+          <input type="text" id="shareFolderUserSearch" oninput="filterShareFolderUsers(this.value)">
+        </div>
+        <div id="shareFolderUsersList" class="user-picker-list"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary" onclick="closeModal('shareFolderModal')">Cancel</button>
+          <button type="submit" class="btn-primary">Grant Access</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Admin Shared Folder Permissions Modal -->
+  <div id="sharedFolderPermsModal" class="modal-overlay">
+    <div class="modal-card" style="max-width: 480px;">
+      <div class="modal-header">
+        <div class="modal-title-box">
+          <i data-lucide="shield-check"></i>
+          <h3>Shared Folder User Access</h3>
+        </div>
+        <button class="btn-icon" onclick="closeModal('sharedFolderPermsModal')">&times;</button>
+      </div>
+      <form onsubmit="handleSaveSharedFolderPerms(event)">
+        <input type="hidden" id="adminSharedPermsPath">
+        <div class="modal-info-banner">
+          <div id="adminSharedPermsFolderDisplay" style="font-size: 14px; font-weight: 600; color: var(--accent);"></div>
+        </div>
+
+        <div style="display: flex; gap: 16px; margin-bottom: 14px; background: var(--bg-subtle); padding: 12px; border-radius: var(--radius-md); border: 1px solid var(--border);">
+          <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; color: var(--text-primary);">
+            <input type="radio" name="sharedPermRadio" value="all" id="permRadioAll" onchange="toggleSharedPermRadio()">
+            <span>All Users</span>
+          </label>
+          <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; color: var(--text-primary);">
+            <input type="radio" name="sharedPermRadio" value="selected" id="permRadioSelected" onchange="toggleSharedPermRadio()">
+            <span>Selected Users</span>
+          </label>
+        </div>
+
+        <div id="sharedFolderUsersContainer" style="display: none; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.75rem; max-height: 180px; overflow-y: auto; background: var(--bg-card); margin-bottom: 1rem;">
+          <div id="sharedFolderUsersList" style="display: flex; flex-direction: column; gap: 6px;"></div>
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary" onclick="closeModal('sharedFolderPermsModal')">Cancel</button>
+          <button type="submit" class="btn-primary">Apply Access</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Edit User Profile Modal (Admin Center) -->
+  <div id="editUserModal" class="modal-overlay">
+    <div class="modal-card" style="max-width: 500px;">
+      <div class="modal-header">
+        <div class="modal-title-box">
+          <i data-lucide="user-cog"></i>
+          <h3>Edit User Account</h3>
+        </div>
+        <button class="btn-icon" onclick="closeModal('editUserModal')">&times;</button>
+      </div>
+      <form onsubmit="handleSaveEditUser(event)">
+        <input type="hidden" id="editUserId">
+
+        <div class="input-row">
+          <div class="input-group">
+            <label for="editUserName">Full Name</label>
+            <input type="text" id="editUserName" required>
+          </div>
+          <div class="input-group">
+            <label for="editUserEmail">Email Address</label>
+            <input type="email" id="editUserEmail" required>
+          </div>
+        </div>
+
+        <div class="input-row" style="margin-top: 0.75rem;">
+          <div class="input-group">
+            <label for="editUserRole">Role</label>
+            <select id="editUserRole">
+              <option value="user">User</option>
+              <option value="admin">Administrator</option>
+            </select>
+          </div>
+          <div class="input-group">
+            <label for="editUserStatus">Account Status</label>
+            <select id="editUserStatus">
+              <option value="active">Active</option>
+              <option value="suspended">Suspended</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="input-group" style="margin-top: 0.75rem;">
+          <label for="editUserQuota">Private Vault Quota (MB)</label>
+          <input type="number" id="editUserQuota" min="100" step="100" required>
+        </div>
+
+        <div class="input-row" style="margin-top: 0.75rem; background: var(--bg-card); padding: 0.75rem; border-radius: var(--radius-sm); border: 1px solid var(--border);">
+          <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 0.82rem; color: var(--text-primary);">
+            <input type="checkbox" id="editUserCanShared">
+            <span>Access Shared Files</span>
+          </label>
+          <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 0.82rem; color: var(--text-primary);">
+            <input type="checkbox" id="editUserOtp">
+            <span>Require OTP</span>
+          </label>
+        </div>
+
+        <div class="input-group" style="margin-top: 0.75rem;">
+          <label for="editUserPassword">New Password</label>
+          <input type="password" id="editUserPassword">
+        </div>
+
+        <div class="modal-actions" style="margin-top: 1.25rem;">
+          <button type="button" class="btn-secondary" onclick="closeModal('editUserModal')">Cancel</button>
+          <button type="submit" class="btn-primary">Save Changes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Pair Device Modal (Supports Current Device & Remote Device Pending Sync + Sync Agent Download) -->
+  <div id="pairDeviceModal" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-box">
+          <i data-lucide="cpu"></i>
+          <h3>Link Device</h3>
+        </div>
+        <button class="btn-icon" onclick="closeModal('pairDeviceModal')">&times;</button>
+      </div>
+      <form onsubmit="handleRegisterDevice(event)">
+        <div class="input-group">
+          <label for="devNameInput">Device Name</label>
+          <input type="text" id="devNameInput" placeholder="e.g. My Phone, Home Laptop" required>
+        </div>
+        <div class="input-group" style="margin-top: 0.85rem;">
+          <label for="devPlatformSelect">Platform</label>
+          <select id="devPlatformSelect" onchange="toggleSyncAgentDownloadHint()">
+            <option value="Android" selected>Android Phone / Tablet</option>
+            <option value="iOS">Apple iPhone / iPad</option>
+            <option value="Windows">Windows PC / Laptop</option>
+            <option value="macOS">Apple Mac / MacBook</option>
+            <option value="Linux">Linux Computer / Server</option>
+          </select>
+        </div>
+        <div id="pcSyncDownloadBox" style="display: none; margin-top: 0.9rem; padding-top: 0.75rem; border-top: 1px solid var(--border);">
+          <button type="button" class="btn-secondary" onclick="downloadSyncAgentPackage()" style="width: 100%; height: 38px;">
+            <i data-lucide="download"></i> Download PC / Mac / Linux Sync Agent (.zip)
+          </button>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary" onclick="closeModal('pairDeviceModal')">Cancel</button>
+          <button type="submit" class="btn-primary">Link Device</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Share Device Modal -->
+  <div id="shareDeviceModal" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-box">
+          <i data-lucide="share-2"></i>
+          <h3>Share Device Access</h3>
+        </div>
+        <button class="btn-icon" onclick="closeModal('shareDeviceModal')">&times;</button>
+      </div>
+      <form onsubmit="handleSaveDevicePermissions(event)">
+        <div class="input-group" style="margin-bottom: 10px;">
+          <label for="shareDeviceUserSearch">User Name</label>
+          <input type="text" id="shareDeviceUserSearch" placeholder="Search registered user by name or email..." oninput="filterShareDeviceUsers(this.value)">
+        </div>
+        <div id="shareDeviceUsersList" class="user-picker-list"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary" onclick="closeModal('shareDeviceModal')">Cancel</button>
+          <button type="submit" class="btn-primary">Grant Access</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- New Folder Modal -->
+  <div id="newFolderModal" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-box"><i data-lucide="folder-plus"></i><h3>Create Folder</h3></div>
+        <button class="btn-icon" onclick="closeModal('newFolderModal')">&times;</button>
+      </div>
+      <form onsubmit="handleCreateFolder(event)">
+        <div class="input-group">
+          <label for="newFolderName">Folder Name</label>
+          <input type="text" id="newFolderName" placeholder="Folder name" required>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary" onclick="closeModal('newFolderModal')">Cancel</button>
+          <button type="submit" class="btn-primary">Create</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Rename Modal -->
+  <div id="renameModal" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-box"><i data-lucide="edit"></i><h3>Rename Item</h3></div>
+        <button class="btn-icon" onclick="closeModal('renameModal')">&times;</button>
+      </div>
+      <form onsubmit="handleRenameSubmit(event)">
+        <input type="hidden" id="renameOldName">
+        <div class="input-group">
+          <label for="renameNewName">New Name</label>
+          <input type="text" id="renameNewName" placeholder="New name" required>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary" onclick="closeModal('renameModal')">Cancel</button>
+          <button type="submit" class="btn-primary">Rename</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Create User Modal -->
+  <div id="createUserModal" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-box"><i data-lucide="user-plus"></i><h3>Create User</h3></div>
+        <button class="btn-icon" onclick="closeModal('createUserModal')">&times;</button>
+      </div>
+      <form onsubmit="handleCreateUserSubmit(event)">
+        <div class="input-group">
+          <label for="newUserName">Full Name</label>
+          <input type="text" id="newUserName" placeholder="Full name" required>
+        </div>
+        <div class="input-group" style="margin-top: 0.65rem;">
+          <label for="newUserEmail">Email</label>
+          <input type="email" id="newUserEmail" placeholder="Email address" required>
+        </div>
+        <div class="input-group" style="margin-top: 0.65rem;">
+          <label for="newUserPassword">Password</label>
+          <input type="password" id="newUserPassword" placeholder="Password" required minlength="4">
+        </div>
+        <div class="input-row" style="margin-top: 0.65rem;">
+          <div class="input-group">
+            <label for="newUserRole">Role</label>
+            <select id="newUserRole">
+              <option value="user" selected>User</option>
+              <option value="admin">Admin</option>
+            </select>
+          </div>
+          <div class="input-group">
+            <label for="newUserQuota">Private Vault Limit (MB)</label>
+            <input type="number" id="newUserQuota" value="5000">
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary" onclick="closeModal('createUserModal')">Cancel</button>
+          <button type="submit" class="btn-primary">Create User</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Media Preview Modal (Stops playback cleanly on close + Fullscreen support) -->
+  <div id="previewModal" class="modal-overlay preview-overlay" onclick="if(event.target===this) closeModal('previewModal')">
+    <div class="preview-card" id="previewCard">
+      <div class="preview-header">
+        <div id="previewFileName" style="font-weight: 600; font-size: 0.95rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 62%;">File Preview</div>
+        <div style="display: flex; gap: 0.45rem; align-items: center;">
+          <button type="button" class="btn-icon" id="btnPreviewFullscreen" onclick="togglePreviewFullscreen()" title="Full Screen">
+            <i data-lucide="maximize-2"></i>
+          </button>
+          <a id="previewDownloadLink" href="#" download class="btn-icon" title="Download"><i data-lucide="download"></i></a>
+          <button type="button" class="btn-icon" onclick="closeModal('previewModal')" title="Close">&times;</button>
+        </div>
+      </div>
+      <div class="preview-body" id="previewBody"></div>
+    </div>
+  </div>
+
+  <!-- Confirmation Dialog Modal (Replaces browser confirm) -->
+  <div id="confirmDialogModal" class="modal-overlay">
+    <div class="modal-card" style="max-width: 400px;">
+      <div class="modal-header">
+        <div class="modal-title-box">
+          <i data-lucide="alert-triangle" style="color: #ef4444;"></i>
+          <h3 id="confirmDialogTitle">Confirm Action</h3>
+        </div>
+        <button class="btn-icon" onclick="closeModal('confirmDialogModal')">&times;</button>
+      </div>
+      <p id="confirmDialogMessage" style="font-size: 0.9rem; color: #a1a1aa; margin: 1rem 0; line-height: 1.5;"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn-secondary" onclick="closeModal('confirmDialogModal')">Cancel</button>
+        <button type="button" class="btn-danger" id="confirmDialogBtn" style="background: #ef4444; color: white;">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Hidden Inputs -->
+  <input type="file" id="fileInput" multiple style="display: none;" onchange="handleStandardUpload(this.files, false)">
+  <input type="file" id="folderInput" webkitdirectory directory multiple style="display: none;" onchange="handleStandardUpload(this.files, true)">
+  <input type="file" id="deviceFolderInput" webkitdirectory directory multiple style="display: none;" onchange="handleDeviceFolderSync(this.files)">
+  <input type="file" id="deviceFileInput" multiple style="display: none;" onchange="handleDeviceFilesUpload(this.files)">
+
+  <!-- New Blank Self-Chat / Notes Modal -->
+  <div id="newSelfChatModal" class="modal-overlay">
+    <div class="modal-card" style="max-width: 420px;">
+      <div class="modal-header">
+        <div class="modal-title-box">
+          <i data-lucide="notebook-pen" style="color: var(--accent);"></i>
+          <h3>New Encrypted Self-Chat / Note</h3>
+        </div>
+        <button class="btn-icon" onclick="closeModal('newSelfChatModal')">&times;</button>
+      </div>
+      <form onsubmit="handleCreateSelfChat(event)">
+        <div class="input-group">
+          <label for="selfChatTitleInput">Chat / Note Title</label>
+          <input type="text" id="selfChatTitleInput" placeholder="e.g. Personal Notes, Tasks, Vault" required>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary" onclick="closeModal('newSelfChatModal')">Cancel</button>
+          <button type="submit" class="btn-primary">Create Chat</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Start Encrypted User Chat Modal (Search by Name or Email ONLY) -->
+  <div id="newDirectChatModal" class="modal-overlay">
+    <div class="modal-card" style="max-width: 440px;">
+      <div class="modal-header">
+        <div class="modal-title-box">
+          <i data-lucide="user-plus" style="color: var(--accent);"></i>
+          <h3>Start Encrypted Chat</h3>
+        </div>
+        <button class="btn-icon" onclick="closeModal('newDirectChatModal')">&times;</button>
+      </div>
+      <div class="input-group" style="margin-bottom: 10px;">
+        <label for="chatUserSearchInput">Find User</label>
+        <input type="text" id="chatUserSearchInput" placeholder="Search by name or email..." oninput="filterChatUsersList(this.value)">
+      </div>
+      <div id="chatUsersPickerList" class="user-picker-list" style="max-height: 260px;"></div>
+    </div>
+  </div>
+
+  <!-- Create Encrypted Group Chat Modal -->
+  <div id="newGroupChatModal" class="modal-overlay">
+    <div class="modal-card" style="max-width: 460px;">
+      <div class="modal-header">
+        <div class="modal-title-box">
+          <i data-lucide="users" style="color: var(--accent);"></i>
+          <h3>Create Encrypted Group</h3>
+        </div>
+        <button class="btn-icon" onclick="closeModal('newGroupChatModal')">&times;</button>
+      </div>
+      <form onsubmit="handleCreateGroupChat(event)">
+        <div class="input-group" style="margin-bottom: 10px;">
+          <label for="groupChatTitleInput">Group Name</label>
+          <input type="text" id="groupChatTitleInput" placeholder="e.g. Family Vault, Project Team" required>
+        </div>
+        <div class="input-group" style="margin-bottom: 8px;">
+          <label for="groupChatUserSearchInput">Select Members (Registered Users)</label>
+          <input type="text" id="groupChatUserSearchInput" placeholder="Search by name or email..." oninput="filterGroupUsersList(this.value)">
+        </div>
+        <div id="groupChatUsersPickerList" class="user-picker-list" style="max-height: 220px;"></div>
+        <div class="modal-actions" style="margin-top: 14px;">
+          <button type="button" class="btn-secondary" onclick="closeModal('newGroupChatModal')">Cancel</button>
+          <button type="submit" class="btn-primary">Create Group</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Profile Photo / DP Modal -->
+  <div id="profileAvatarModal" class="modal-overlay">
+    <div class="modal-card" style="max-width: 400px;">
+      <div class="modal-header">
+        <div class="modal-title-box">
+          <i data-lucide="image" style="color: var(--accent);"></i>
+          <h3>Profile Photo / DP</h3>
+        </div>
+        <button class="btn-icon" onclick="closeModal('profileAvatarModal')">&times;</button>
+      </div>
+      <div style="display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 10px 0;">
+        <div class="chat-dp-circle" id="profileAvatarPreviewBox" style="width: 96px; height: 96px;"></div>
+        <input type="file" id="avatarFileInput" accept="image/*" style="display: none;" onchange="handleUploadUserAvatar(this.files)">
+        <div style="display: flex; gap: 8px; width: 100%;">
+          <button type="button" class="btn-primary" style="flex: 1;" onclick="document.getElementById('avatarFileInput').click()">
+            <i data-lucide="upload"></i> Choose Photo
+          </button>
+          <button type="button" class="btn-secondary" id="btnRemoveAvatar" onclick="handleRemoveUserAvatar()" style="color: var(--danger);">
+            Remove DP
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Private <-> Shared Scope Transfer Modal -->
+  <div id="transferScopeModal" class="modal-overlay">
+    <div class="modal-card" style="max-width: 430px;">
+      <div class="modal-header">
+        <div class="modal-title-box">
+          <i data-lucide="arrow-left-right" style="color: var(--accent);"></i>
+          <h3 id="transferModalTitle">Transfer Item</h3>
+        </div>
+        <button class="btn-icon" onclick="closeModal('transferScopeModal')">&times;</button>
+      </div>
+      <form onsubmit="handleConfirmScopeTransfer(event)">
+        <p id="transferModalDesc" style="font-size: 13px; color: var(--text-secondary); margin-bottom: 12px; line-height: 1.5;"></p>
+        <div class="input-group">
+          <label for="transferTargetPathInput">Destination Folder Path</label>
+          <input type="text" id="transferTargetPathInput" value="/" placeholder="/ or /Folder/Subfolder" required>
+        </div>
+        <div id="transferQuickFoldersList" style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px;"></div>
+        <div class="modal-actions" style="margin-top: 14px;">
+          <button type="button" class="btn-secondary" onclick="closeModal('transferScopeModal')">Cancel</button>
+          <button type="submit" class="btn-primary" id="btnConfirmTransfer">Confirm</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- WhatsApp-Style Encrypted Group Settings Modal -->
+  <div id="groupSettingsModal" class="modal-overlay">
+    <div class="modal-card" style="max-width: 480px; max-height: 88vh; overflow-y: auto;">
+      <div class="modal-header">
+        <div class="modal-title-box">
+          <i data-lucide="settings" style="color: var(--accent);"></i>
+          <h3>Group Info &amp; Settings</h3>
+        </div>
+        <button class="btn-icon" onclick="closeModal('groupSettingsModal')">&times;</button>
+      </div>
+
+      <div id="grpAvatarSection" style="display: flex; align-items: center; gap: 12px; padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--border);">
+        <div id="grpAvatarPreviewBox" class="chat-dp-circle" style="width: 54px; height: 54px; flex-shrink: 0;"></div>
+        <div style="display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1;">
+          <div style="font-size: 13px; font-weight: 600;">Group Photo</div>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <input type="file" id="grpAvatarFileInput" accept="image/*" style="display: none;" onchange="handleUploadGroupAvatar(this.files)">
+            <button type="button" id="btnUploadGroupAvatar" class="btn-secondary" style="height: 32px; padding: 0 10px; font-size: 12px;" onclick="document.getElementById('grpAvatarFileInput').click()">
+              <i data-lucide="camera" style="width: 13px; height: 13px;"></i> Upload / Change Photo
+            </button>
+            <button type="button" id="btnRemoveGroupAvatar" class="btn-secondary" style="height: 32px; padding: 0 10px; font-size: 12px; color: var(--danger); display: none;" onclick="handleRemoveGroupAvatar()">
+              <i data-lucide="trash-2" style="width: 13px; height: 13px;"></i> Remove
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <form onsubmit="handleSaveGroupInfo(event)" style="margin-bottom: 14px;">
+        <div class="input-group" style="margin-bottom: 8px;">
+          <label for="grpEditNameInput">Group Name</label>
+          <input type="text" id="grpEditNameInput" required>
+        </div>
+        <div class="input-group" style="margin-bottom: 10px;">
+          <label for="grpEditDescInput">Group Description</label>
+          <textarea id="grpEditDescInput" rows="2" placeholder="Add group description..." style="resize: vertical; width: 100%; padding: 8px 10px;"></textarea>
+        </div>
+        <button type="submit" class="btn-secondary" id="btnSaveGroupInfo" style="width: 100%; height: 36px;">Save Group Info</button>
+      </form>
+
+      <div id="grpPermissionsSection" style="padding: 12px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); margin-bottom: 12px;">
+        <div style="font-weight: 600; font-size: 13px; margin-bottom: 8px; color: var(--text-primary);">Group Permissions (WhatsApp Controls)</div>
+        <div class="input-group" style="margin-bottom: 8px;">
+          <label for="grpPermEditInfo">Edit Group Settings</label>
+          <select id="grpPermEditInfo">
+            <option value="all">All Participants</option>
+            <option value="admins">Only Group Admins</option>
+          </select>
+        </div>
+        <div class="input-group" style="margin-bottom: 8px;">
+          <label for="grpPermSendMsgs">Send Messages</label>
+          <select id="grpPermSendMsgs">
+            <option value="all">All Participants</option>
+            <option value="admins">Only Group Admins</option>
+          </select>
+        </div>
+        <div class="input-group" style="margin-bottom: 10px;">
+          <label for="grpPermAddMembers">Add Other Members</label>
+          <select id="grpPermAddMembers">
+            <option value="all">All Participants</option>
+            <option value="admins">Only Group Admins</option>
+          </select>
+        </div>
+        <button type="button" class="btn-primary" style="width: 100%; height: 36px;" onclick="handleSaveGroupPermissions()">Save Group Permissions</button>
+      </div>
+
+      <div id="grpAddMemberSection" style="margin-bottom: 12px;">
+        <div style="font-weight: 600; font-size: 13px; margin-bottom: 6px;">Add Participant</div>
+        <input type="text" id="grpAddMemberSearch" placeholder="Search registered user to add..." oninput="renderGroupAddCandidates(this.value)" style="margin-bottom: 6px; height: 34px;">
+        <div id="grpAddCandidatesList" class="user-picker-list" style="max-height: 130px;"></div>
+      </div>
+
+      <div>
+        <div style="font-weight: 600; font-size: 13px; margin-bottom: 6px;" id="grpMembersHeading">Participants</div>
+        <div id="grpMembersList" class="user-picker-list" style="max-height: 200px;"></div>
+      </div>
+
+      <div class="modal-actions" style="margin-top: 14px; justify-content: space-between;">
+        <button type="button" class="btn-danger" style="height: 36px; padding: 0 14px;" onclick="handleLeaveGroup()">
+          <i data-lucide="log-out"></i> Exit Group
+        </button>
+        <button type="button" class="btn-secondary" onclick="closeModal('groupSettingsModal')">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Real-Time Upload Progress HUD (Movies, Videos, Files, Sync) -->
+  <div id="globalUploadHud" class="global-upload-hud" style="display: none;">
+    <div class="hud-top">
+      <div style="min-width: 0; flex: 1;">
+        <div id="hudUploadTitle" style="font-weight: 600; font-size: 13px; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Uploading...</div>
+        <div id="hudUploadPercent" class="mono" style="font-size: 12px; color: var(--accent); margin-top: 2px;">0%</div>
+      </div>
+      <button type="button" class="btn-secondary" style="height: 28px; padding: 0 10px; font-size: 12px; color: var(--danger); flex-shrink: 0;" onclick="cancelActiveUpload()">Cancel</button>
+    </div>
+    <div class="progress-bar" style="height: 6px; margin: 8px 0;">
+      <div class="progress-fill" id="hudUploadBar" style="width: 0%;"></div>
+    </div>
+    <div class="hud-metrics-grid mono">
+      <span>Uploaded: <strong id="hudUploadLoaded">0 B / 0 B</strong></span>
+      <span>Remaining: <strong id="hudUploadRemaining">0 B</strong></span>
+      <span>Speed: <strong id="hudUploadSpeed">0 MB/s</strong></span>
+      <span>ETA: <strong id="hudUploadEta">...</strong></span>
+    </div>
+  </div>
+
+  <div id="toastContainer" class="toast-container"></div>
+
+  <script src="/vendor/nacl-fast.min.js"></script>
+  <script src="/app.js?v=17.0"></script>
+</body>
+</html>
