@@ -215,17 +215,40 @@ app.use((req, res, next) => {
   next();
 });
 
-// Strict Origin / CORS Validation (Same-Host & Local Network Only)
-app.use(cors({
-  origin: (origin, cb) => {
-    if (!origin) return cb(null, true);
-    if (/^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$/i.test(origin)) {
-      return cb(null, true);
-    }
-    cb(new Error('Cross-origin access blocked by server security policy'));
-  },
-  credentials: true
-}));
+// Strict Origin / CORS Validation (Same-Host, Local LAN & Authorized Remote Tunnels/Domains)
+app.use((req, res, next) => {
+  const middleware = cors({
+    origin: (origin, cb) => {
+      if (!origin) return cb(null, true);
+      if (/^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/i.test(origin)) {
+        return cb(null, true);
+      }
+
+      const allowRemote = process.env.ALLOW_REMOTE_ACCESS !== 'false';
+      if (allowRemote) {
+        try {
+          const originParsed = new URL(origin);
+          const originHost = originParsed.host.toLowerCase();
+          const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
+          if (reqHost && originHost === reqHost) {
+            return cb(null, true);
+          }
+          const activeRemote = remoteTunnel.getUrl();
+          if (activeRemote && new URL(activeRemote).host.toLowerCase() === originHost) {
+            return cb(null, true);
+          }
+          if (/^https:\/\/([a-z0-9-]+\.)*(ts\.net|trycloudflare\.com)$/i.test(origin)) {
+            return cb(null, true);
+          }
+        } catch (e) {}
+      }
+
+      cb(new Error('Cross-origin access blocked by server security policy'));
+    },
+    credentials: true
+  });
+  middleware(req, res, next);
+});
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
 
