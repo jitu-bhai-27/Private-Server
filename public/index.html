@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/style.css?v=6.0">
+  <link rel="stylesheet" href="/style.css?v=7.0">
   <script src="/vendor/lucide.min.js"></script>
 </head>
 <body>
@@ -122,6 +122,7 @@
         <button class="nav-item" data-tab="chat" onclick="switchTab('chat')">
           <i data-lucide="message-square"></i>
           <span>Encrypted Chat</span>
+          <span id="navChatUnreadBadge" class="chat-unread-badge" style="display:none;">0</span>
         </button>
 
         <div class="nav-section-label">DEVICES & SYNC</div>
@@ -652,9 +653,10 @@
         <i data-lucide="folder"></i>
         <span>Files</span>
       </button>
-      <button class="mobile-nav-item" data-tab="chat" onclick="switchTab('chat')">
+      <button class="mobile-nav-item" data-tab="chat" onclick="switchTab('chat')" style="position: relative;">
         <i data-lucide="message-square"></i>
         <span>Chat</span>
+        <span id="mobileNavChatUnreadBadge" class="chat-unread-badge mobile-nav-badge" style="display:none;">0</span>
       </button>
       <button class="mobile-nav-item" data-tab="devices" onclick="switchTab('devices')">
         <i data-lucide="smartphone"></i>
@@ -1367,6 +1369,6 @@
   <div id="toastContainer" class="toast-container"></div>
 
   <script src="/vendor/nacl-fast.min.js"></script>
-  <script src="/app.js?v=17.0"></script>
+  <script src="/app.js?v=18.0"></script>
 </body>
 </html>

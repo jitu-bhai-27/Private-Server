@@ -2395,3 +2395,140 @@ input[type="radio"] {
   gap: 6px;
   font-size: 12px;
 }
+
+/* ================= GOOGLE PHOTOS MEDIA GRID & CHAT UNREAD BADGES ================= */
+.files-browser-root {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+}
+
+.media-photos-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+  width: 100%;
+}
+
+@media (min-width: 640px) {
+  .media-photos-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 5px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .media-photos-grid {
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 6px;
+  }
+}
+
+@media (min-width: 1440px) {
+  .media-photos-grid {
+    grid-template-columns: repeat(9, minmax(0, 1fr));
+    gap: 6px;
+  }
+}
+
+.media-photo-tile {
+  position: relative;
+  aspect-ratio: 1 / 1;
+  width: 100%;
+  overflow: hidden;
+  border: none !important;
+  outline: none;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  cursor: pointer;
+  padding: 0;
+  margin: 0;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.media-photo-tile img,
+.media-photo-tile video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  border: none !important;
+  background: #121721;
+}
+
+.media-photo-tile .media-video-badge {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.56);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  pointer-events: none;
+}
+
+.media-photo-tile .media-video-badge svg {
+  width: 16px;
+  height: 16px;
+  margin-left: 2px;
+}
+
+.media-tile-menu-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: rgba(12, 16, 23, 0.72);
+  border: none;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  z-index: 3;
+}
+
+.media-photo-tile:hover .media-tile-menu-btn,
+.media-photo-tile:focus-within .media-tile-menu-btn {
+  opacity: 1;
+}
+
+.chat-unread-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #10b981;
+  color: #041b11;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.chat-unread-badge.mobile-nav-badge {
+  position: absolute;
+  top: 3px;
+  right: calc(50% - 22px);
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  font-size: 10px;
+  margin-left: 0;
+}

@@ -107,7 +107,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Close context popover and upload dropdown on outside click
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('#contextMenuPopover') && !e.target.closest('.file-card-menu-btn')) {
+    if (!e.target.closest('#contextMenuPopover') && !e.target.closest('.file-card-menu-btn') && !e.target.closest('.media-tile-menu-btn')) {
       closeContextMenu();
     }
     if (!e.target.closest('#uploadDropdownMenu') && !e.target.closest('#btnUploadFiles')) {
@@ -409,6 +409,7 @@ function showAppView() {
   fetchSystemStats();
   initDeviceLiveStream();
   silentInitChatKey();
+  loadChatThreads();
   const savedDevId = localStorage.getItem('private_server_active_dev_id');
   if (savedDevId) {
     startBrowserDeviceHeartbeat(savedDevId);
@@ -664,6 +665,10 @@ async function fetchFiles(attempt = 0) {
   if (!state.token) return;
   try {
     const scope = state.currentScope;
+    if (scope === 'shared_with_me' && !state.sharedWithMeFolder) {
+      loadSharedWithMe();
+      return;
+    }
     let url = `/api/files?scope=${scope}&path=${encodeURIComponent(state.currentPath || '/')}`;
 
     if (scope === 'shared_with_me' && state.sharedWithMeFolder) {
@@ -684,6 +689,11 @@ async function fetchFiles(attempt = 0) {
         promptFolderUnlock(scope, state.currentPath, state.sharedWithMeFolder?.owner);
         return;
       }
+      if (res.status === 404 && state.currentPath && state.currentPath !== '/' && attempt < 1) {
+        showToast('Folder moved or unavailable — opening parent directory', 'info');
+        state.currentPath = '/';
+        return fetchFiles(attempt + 1);
+      }
       showToast(err.error || 'Failed to load files', 'error');
       return;
     }
@@ -702,13 +712,125 @@ async function fetchFiles(attempt = 0) {
   }
 }
 
+const videoThumbQueue = [];
+let videoThumbActiveCount = 0;
+let videoThumbObserver = null;
+
+function drainVideoThumbQueue() {
+  while (videoThumbActiveCount < 3 && videoThumbQueue.length > 0) {
+    const vid = videoThumbQueue.shift();
+    if (!vid || !vid.isConnected || vid.dataset.thumbLoaded === '1') continue;
+    const src = vid.dataset.src;
+    if (!src) continue;
+    vid.dataset.thumbLoaded = '1';
+    videoThumbActiveCount++;
+    const finish = () => {
+      vid.removeEventListener('loadeddata', finish);
+      vid.removeEventListener('error', finish);
+      vid.removeEventListener('abort', finish);
+      videoThumbActiveCount = Math.max(0, videoThumbActiveCount - 1);
+      drainVideoThumbQueue();
+    };
+    vid.addEventListener('loadeddata', finish, { once: true });
+    vid.addEventListener('error', finish, { once: true });
+    vid.addEventListener('abort', finish, { once: true });
+    vid.preload = 'metadata';
+    vid.src = src;
+    setTimeout(finish, 6000);
+  }
+}
+
+function scheduleVideoThumbnails(rootEl) {
+  const videos = rootEl ? rootEl.querySelectorAll('video.media-video-thumb[data-src]') : [];
+  if (!videos || videos.length === 0) return;
+
+  if (!('IntersectionObserver' in window)) {
+    videos.forEach(v => {
+      if (v.dataset.thumbQueued !== '1') {
+        v.dataset.thumbQueued = '1';
+        videoThumbQueue.push(v);
+      }
+    });
+    drainVideoThumbQueue();
+    return;
+  }
+
+  if (!videoThumbObserver) {
+    videoThumbObserver = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const vid = entry.target;
+        videoThumbObserver.unobserve(vid);
+        if (vid.dataset.thumbQueued !== '1') {
+          vid.dataset.thumbQueued = '1';
+          videoThumbQueue.push(vid);
+          drainVideoThumbQueue();
+        }
+      }
+    }, { rootMargin: '180px' });
+  }
+
+  videos.forEach(v => videoThumbObserver.observe(v));
+}
+
+function buildMediaPhotoTile(item, thumbUrl, onOpen, onContextAction) {
+  const tile = document.createElement('div');
+  tile.className = 'media-photo-tile';
+  tile.title = item.name || '';
+  const isVideo = item.typeCategory === 'video';
+  const playBadgeSvg = `<span class="media-video-badge"><svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg></span>`;
+
+  tile.innerHTML = isVideo
+    ? `<video class="media-video-thumb" data-src="${thumbUrl}#t=0.5" muted playsinline preload="none"></video>${playBadgeSvg}`
+    : `<img src="${thumbUrl}&thumb=1" alt="" loading="lazy" decoding="async">`;
+
+  const menuBtn = document.createElement('button');
+  menuBtn.type = 'button';
+  menuBtn.className = 'media-tile-menu-btn';
+  menuBtn.setAttribute('aria-label', 'Options');
+  menuBtn.innerHTML = '<i data-lucide="more-vertical" style="width:14px;height:14px;"></i>';
+  menuBtn.onclick = (e) => {
+    e.stopPropagation();
+    if (onContextAction) onContextAction(e);
+  };
+  tile.appendChild(menuBtn);
+
+  let touchTimer = null;
+  let longPressed = false;
+  tile.addEventListener('touchstart', (e) => {
+    if (e.target.closest('.media-tile-menu-btn')) return;
+    longPressed = false;
+    touchTimer = setTimeout(() => {
+      longPressed = true;
+      if (onContextAction) onContextAction({ currentTarget: tile, stopPropagation: () => {} });
+    }, 450);
+  }, { passive: true });
+  const clearTouch = () => { if (touchTimer) { clearTimeout(touchTimer); touchTimer = null; } };
+  tile.addEventListener('touchend', clearTouch);
+  tile.addEventListener('touchmove', clearTouch);
+  tile.addEventListener('touchcancel', clearTouch);
+
+  tile.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    if (onContextAction) onContextAction({ currentTarget: tile, stopPropagation: () => {} });
+  });
+
+  tile.onclick = (e) => {
+    if (e.target.closest('.media-tile-menu-btn')) return;
+    if (longPressed) { longPressed = false; return; }
+    if (onOpen) onOpen();
+  };
+  return tile;
+}
+
 function renderFileList() {
   const container = document.getElementById('filesContainer');
   const emptyState = document.getElementById('emptyState');
-  container.className = state.viewMode === 'list' ? 'files-list' : 'files-grid';
+  const isList = state.viewMode === 'list';
+  container.className = isList ? 'files-list' : 'files-browser-root';
   container.innerHTML = '';
 
-  const filtered = state.files.filter(item => 
+  const filtered = state.files.filter(item =>
     item.name.toLowerCase().includes(state.searchQuery.toLowerCase())
   );
 
@@ -718,7 +840,7 @@ function renderFileList() {
   }
   emptyState.style.display = 'none';
 
-  filtered.forEach(item => {
+  const makeCard = (item) => {
     const card = document.createElement('div');
     card.className = 'file-card';
     card.onclick = (e) => {
@@ -737,22 +859,20 @@ function renderFileList() {
 
     const iconType = item.isDirectory ? 'folder' : item.typeCategory;
     let iconSvg = getFileIconSvg(iconType);
-
     let thumbnailHtml = `<div class="file-card-icon ${iconType}">${iconSvg}</div>`;
     if (!item.isDirectory && item.typeCategory === 'image') {
-      const thumbUrl = `/api/preview?scope=${state.currentScope}&path=${encodeURIComponent(state.currentPath)}&name=${encodeURIComponent(item.name)}&token=${state.token}`;
-      thumbnailHtml = `<img src="${thumbUrl}" alt="${item.name}" loading="lazy">`;
+      const thumbUrl = `/api/preview?scope=${state.currentScope}&path=${encodeURIComponent(state.currentPath)}&name=${encodeURIComponent(item.name)}&token=${state.token}&thumb=1`;
+      thumbnailHtml = `<img src="${thumbUrl}" alt="" loading="lazy" decoding="async">`;
     }
 
     const lockBadge = item.hasPassword ? `<div class="folder-lock-badge"><i data-lucide="lock" style="width: 12px; height: 12px;"></i></div>` : '';
-
     card.innerHTML = `
       <div class="file-thumbnail-box">
         ${thumbnailHtml}
         ${lockBadge}
       </div>
       <div class="file-info">
-        <span class="file-name" title="${item.name}">${escapeHtml(item.name)}</span>
+        <span class="file-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>
         <div class="file-meta">
           <span>${item.isDirectory ? 'Folder' : formatBytes(item.size)}</span>
           <span>${formatDate(item.mtime)}</span>
@@ -762,8 +882,45 @@ function renderFileList() {
         <i data-lucide="more-vertical"></i>
       </button>
     `;
-    container.appendChild(card);
-  });
+    return card;
+  };
+
+  if (isList) {
+    filtered.forEach(item => container.appendChild(makeCard(item)));
+    initLucide();
+    return;
+  }
+
+  const nonMedia = filtered.filter(i => i.isDirectory || (i.typeCategory !== 'image' && i.typeCategory !== 'video'));
+  const mediaItems = filtered.filter(i => !i.isDirectory && (i.typeCategory === 'image' || i.typeCategory === 'video'));
+
+  if (nonMedia.length > 0) {
+    const cardsGrid = document.createElement('div');
+    cardsGrid.className = 'files-grid';
+    nonMedia.forEach(item => cardsGrid.appendChild(makeCard(item)));
+    container.appendChild(cardsGrid);
+  }
+
+  if (mediaItems.length > 0) {
+    const mediaGrid = document.createElement('div');
+    mediaGrid.className = 'media-photos-grid';
+    const extraOwner = (state.currentScope === 'shared_with_me' && state.sharedWithMeFolder)
+      ? `&ownerEmail=${encodeURIComponent(state.sharedWithMeFolder.owner)}&folderPath=${encodeURIComponent(state.sharedWithMeFolder.folderPath)}`
+      : '';
+    mediaItems.forEach(item => {
+      const thumbUrl = `/api/preview?scope=${state.currentScope}&path=${encodeURIComponent(state.currentPath)}&name=${encodeURIComponent(item.name)}&token=${state.token}${extraOwner}`;
+      const tile = buildMediaPhotoTile(
+        item,
+        thumbUrl,
+        () => previewItem(item.name, item.typeCategory),
+        (ev) => openFileActionDropdown(ev, item.name, false, item.canManage !== false, Boolean(item.canTransferToPrivate))
+      );
+      mediaGrid.appendChild(tile);
+    });
+    container.appendChild(mediaGrid);
+    scheduleVideoThumbnails(mediaGrid);
+  }
+
   initLucide();
 }
 
@@ -1820,6 +1977,7 @@ async function fetchDeviceFiles() {
 function renderDeviceFilesList() {
   const container = document.getElementById('deviceFilesContainer');
   if (!container) return;
+  container.className = 'files-browser-root';
   container.innerHTML = '';
 
   if (state.deviceOffline) {
@@ -1851,50 +2009,67 @@ function renderDeviceFilesList() {
     return;
   }
 
-  filtered.forEach(item => {
-    const card = document.createElement('div');
-    card.className = 'file-card';
-    const iconType = item.isDirectory ? 'folder' : item.typeCategory;
-    let iconSvg = getFileIconSvg(iconType);
+  const nonMedia = filtered.filter(i => i.isDirectory || (i.typeCategory !== 'image' && i.typeCategory !== 'video'));
+  const mediaItems = filtered.filter(i => !i.isDirectory && (i.typeCategory === 'image' || i.typeCategory === 'video'));
 
-    let thumbnailHtml = `<div class="file-card-icon ${iconType}">${iconSvg}</div>`;
-    if (!item.isDirectory && item.typeCategory === 'image') {
-      const thumbUrl = `/api/preview?scope=device&deviceId=${encodeURIComponent(state.activeDeviceId)}&path=${encodeURIComponent(state.deviceCurrentPath)}&name=${encodeURIComponent(item.name)}&token=${state.token}`;
-      thumbnailHtml = `<img src="${thumbUrl}" alt="${escapeHtml(item.name)}" loading="lazy">`;
-    }
-
-    card.innerHTML = `
-      <div class="file-thumbnail-box">
-        ${thumbnailHtml}
-      </div>
-      <div class="file-info">
-        <span class="file-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>
-        <div class="file-meta">
-          <span>${item.isDirectory ? 'Folder' : formatBytes(item.size)}</span>
-          <span>${formatDate(item.mtime)}</span>
+  if (nonMedia.length > 0) {
+    const cardsGrid = document.createElement('div');
+    cardsGrid.className = 'files-grid';
+    nonMedia.forEach(item => {
+      const card = document.createElement('div');
+      card.className = 'file-card';
+      const iconType = item.isDirectory ? 'folder' : item.typeCategory;
+      const iconSvg = getFileIconSvg(iconType);
+      card.innerHTML = `
+        <div class="file-thumbnail-box">
+          <div class="file-card-icon ${iconType}">${iconSvg}</div>
         </div>
-      </div>
-      <button class="file-card-menu-btn" onclick="openDeviceItemMenu(event, '${escapeHtml(item.name)}', ${item.isDirectory}, ${Boolean(item.isLiveMount)})">
-        <i data-lucide="more-vertical"></i>
-      </button>
-    `;
+        <div class="file-info">
+          <span class="file-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>
+          <div class="file-meta">
+            <span>${item.isDirectory ? 'Folder' : formatBytes(item.size)}</span>
+            <span>${formatDate(item.mtime)}</span>
+          </div>
+        </div>
+        <button class="file-card-menu-btn" onclick="openDeviceItemMenu(event, '${escapeHtml(item.name)}', ${item.isDirectory}, ${Boolean(item.isLiveMount)})">
+          <i data-lucide="more-vertical"></i>
+        </button>
+      `;
 
-    card.onclick = (e) => {
-      if (e.target.closest('.file-card-menu-btn')) return;
-      if (item.isDirectory) {
-        state.deviceCurrentPath = state.deviceCurrentPath === '/' ? `/${item.name}` : `${state.deviceCurrentPath}/${item.name}`;
-        state.deviceSearchQuery = '';
-        const sEl = document.getElementById('deviceSearchInput');
-        if (sEl) sEl.value = '';
-        renderDeviceBreadcrumbs();
-        fetchDeviceFiles();
-      } else {
-        previewDeviceItem(item.name, item.typeCategory, item);
-      }
-    };
+      card.onclick = (e) => {
+        if (e.target.closest('.file-card-menu-btn')) return;
+        if (item.isDirectory) {
+          state.deviceCurrentPath = state.deviceCurrentPath === '/' ? `/${item.name}` : `${state.deviceCurrentPath}/${item.name}`;
+          state.deviceSearchQuery = '';
+          const sEl = document.getElementById('deviceSearchInput');
+          if (sEl) sEl.value = '';
+          renderDeviceBreadcrumbs();
+          fetchDeviceFiles();
+        } else {
+          previewDeviceItem(item.name, item.typeCategory, item);
+        }
+      };
+      cardsGrid.appendChild(card);
+    });
+    container.appendChild(cardsGrid);
+  }
 
-    container.appendChild(card);
-  });
+  if (mediaItems.length > 0) {
+    const mediaGrid = document.createElement('div');
+    mediaGrid.className = 'media-photos-grid';
+    mediaItems.forEach(item => {
+      const thumbUrl = `/api/preview?scope=device&deviceId=${encodeURIComponent(state.activeDeviceId)}&path=${encodeURIComponent(state.deviceCurrentPath)}&name=${encodeURIComponent(item.name)}&token=${state.token}`;
+      const tile = buildMediaPhotoTile(
+        item,
+        thumbUrl,
+        () => previewDeviceItem(item.name, item.typeCategory, item),
+        (ev) => openDeviceItemMenu(ev, item.name, false, Boolean(item.isLiveMount))
+      );
+      mediaGrid.appendChild(tile);
+    });
+    container.appendChild(mediaGrid);
+    scheduleVideoThumbnails(mediaGrid);
+  }
   initLucide();
 }
 
@@ -2115,7 +2290,7 @@ function initDeviceLiveStream() {
       try {
         const d = JSON.parse(ev.data || '{}');
         if (d.kind === 'group_updated' && d.thread) {
-          if (state.currentScope === 'chat') loadChatThreads();
+          loadChatThreads();
           if (state.activeChatThread && state.activeChatThread.id === d.chatId) {
             state.activeChatThread = { ...state.activeChatThread, ...d.thread };
             renderActiveChatHeader(state.activeChatThread);
@@ -2126,6 +2301,26 @@ function initDeviceLiveStream() {
           }
           return;
         }
+        if (d.kind === 'thread_deleted' && d.chatId) {
+          state.chatThreads = (state.chatThreads || []).filter(t => t.id !== d.chatId);
+          updateChatUnreadBadges(state.chatThreads);
+          if (state.activeChatThread && state.activeChatThread.id === d.chatId) {
+            backToChatThreadList();
+          } else {
+            loadChatThreads();
+          }
+          return;
+        }
+        if (d.kind === 'messages_deleted' && Array.isArray(d.ids)) {
+          if (state.activeChatThread && d.chatId === state.activeChatThread.id) {
+            d.ids.forEach(id => {
+              const el = document.querySelector(`[data-chat-msg-id="${id}"]`);
+              if (el) el.remove();
+            });
+          }
+          loadChatThreads();
+          return;
+        }
         if (d.kind === 'receipt' && d.msgId && d.deliveryStatus) {
           const tickEl = document.querySelector(`[data-chat-msg-id="${d.msgId}"] .chat-tick-svg`);
           if (tickEl) {
@@ -2133,14 +2328,20 @@ function initDeviceLiveStream() {
           }
           return;
         }
-        if (state.currentScope === 'chat' && state.chatKeyPair) {
-          loadChatThreads();
-          if (state.activeChatThread && d.chatId === state.activeChatThread.id && d.message) {
-            appendIncomingEncryptedMessage(d.message);
-            if (!document.hidden && d.message.senderEmail?.toLowerCase() !== state.user?.email?.toLowerCase()) {
+        if (d.kind === 'message') {
+          const isActiveVisibleChat = (
+            state.currentScope === 'chat' &&
+            !document.hidden &&
+            state.activeChatThread &&
+            d.chatId === state.activeChatThread.id
+          );
+          if (isActiveVisibleChat && d.message) {
+            if (state.chatKeyPair) appendIncomingEncryptedMessage(d.message);
+            if (d.message.senderEmail?.toLowerCase() !== state.user?.email?.toLowerCase()) {
               markActiveChatThreadRead(d.chatId);
             }
           }
+          loadChatThreads();
         }
       } catch (e) {}
     });
@@ -2813,30 +3014,59 @@ async function handleStandardUpload(files, isFolder = false) {
   if (!files || files.length === 0) return;
   const list = Array.from(files);
   const relPaths = list.map(f => f.customRelPath || f.webkitRelativePath || f.name);
-  const formData = new FormData();
-  formData.append('scope', state.currentScope);
-  formData.append('path', state.currentPath);
-  formData.append('relativePaths', JSON.stringify(relPaths));
 
-  if (state.currentScope === 'shared_with_me' && state.sharedWithMeFolder) {
-    formData.append('ownerEmail', state.sharedWithMeFolder.owner);
-    formData.append('folderPath', state.sharedWithMeFolder.folderPath);
+  // Split huge multi-hundred-file folder uploads into clean batches to prevent network/multer exhaustion
+  const MAX_BATCH_FILES = 40;
+  const MAX_BATCH_BYTES = 120 * 1024 * 1024;
+  const batches = [];
+  let curBatch = [];
+  let curBytes = 0;
+
+  for (let i = 0; i < list.length; i++) {
+    const f = list[i];
+    const sz = f.size || 0;
+    if (curBatch.length > 0 && (curBatch.length >= MAX_BATCH_FILES || curBytes + sz > MAX_BATCH_BYTES)) {
+      batches.push(curBatch);
+      curBatch = [];
+      curBytes = 0;
+    }
+    curBatch.push({ file: f, rel: relPaths[i] });
+    curBytes += sz;
   }
+  if (curBatch.length > 0) batches.push(curBatch);
 
-  list.forEach((f, idx) => {
-    formData.append('files', f, relPaths[idx]);
-  });
-
-  const label = isFolder
-    ? `Uploading folder (${list.length} items)`
-    : (list.length === 1 ? `Uploading ${list[0].name}` : `Uploading ${list.length} files`);
-
+  let uploadedCount = 0;
   try {
-    await uploadWithProgress('/api/upload', formData, label);
-    showToast(isFolder ? `Folder uploaded with ${list.length} files!` : `Uploaded ${list.length} file(s)!`, 'success');
-    fetchFiles();
+    for (let b = 0; b < batches.length; b++) {
+      const batch = batches[b];
+      const formData = new FormData();
+      formData.append('scope', state.currentScope);
+      formData.append('path', state.currentPath);
+      formData.append('relativePaths', JSON.stringify(batch.map(x => x.rel)));
+
+      if (state.currentScope === 'shared_with_me' && state.sharedWithMeFolder) {
+        formData.append('ownerEmail', state.sharedWithMeFolder.owner);
+        formData.append('folderPath', state.sharedWithMeFolder.folderPath);
+      }
+
+      batch.forEach(x => {
+        formData.append('files', x.file, x.rel);
+      });
+
+      const batchPrefix = batches.length > 1 ? `[Batch ${b + 1}/${batches.length}] ` : '';
+      const label = isFolder
+        ? `${batchPrefix}Uploading folder (${uploadedCount + batch.length}/${list.length} items)`
+        : (list.length === 1 ? `Uploading ${list[0].name}` : `${batchPrefix}Uploading ${uploadedCount + batch.length}/${list.length} files`);
+
+      await uploadWithProgress('/api/upload', formData, label);
+      uploadedCount += batch.length;
+    }
+
+    showToast(isFolder ? `Folder uploaded with ${uploadedCount} files!` : `Uploaded ${uploadedCount} file(s)!`, 'success');
+    await fetchFiles();
     fetchSystemStats();
   } catch (err) {
+    if (uploadedCount > 0) fetchFiles();
     if (err.message !== 'Upload cancelled') {
       showToast('Upload error: ' + err.message, 'error');
     }
@@ -3932,14 +4162,32 @@ function sealThreadRoomKeyFor(roomKeyBytes, recipientPublicKeyB64) {
   };
 }
 
+function updateChatUnreadBadges(threads = state.chatThreads) {
+  const total = (threads || []).reduce((sum, t) => sum + (Number(t.unreadCount) || 0), 0);
+  const label = total > 99 ? '99+' : String(total);
+  const deskBadge = document.getElementById('navChatUnreadBadge');
+  const mobBadge = document.getElementById('mobileNavChatUnreadBadge');
+  [deskBadge, mobBadge].forEach(el => {
+    if (!el) return;
+    if (total > 0) {
+      el.textContent = label;
+      el.style.display = 'inline-flex';
+    } else {
+      el.style.display = 'none';
+    }
+  });
+}
+
 async function loadChatThreads() {
-  const listEl = document.getElementById('chatThreadsList');
-  if (!listEl) return;
   try {
     const res = await fetch('/api/chat/threads', { headers: { 'Authorization': `Bearer ${state.token}` } });
     if (!res.ok) return;
     const data = await res.json();
     state.chatThreads = data.threads || [];
+    updateChatUnreadBadges(state.chatThreads);
+
+    const listEl = document.getElementById('chatThreadsList');
+    if (!listEl) return;
     listEl.innerHTML = '';
     if (state.chatThreads.length === 0) {
       listEl.innerHTML = '<div style="padding:16px;font-size:12.5px;color:var(--text-tertiary);text-align:center;">No chats yet. Create a Self-Chat, Group, or Direct Chat.</div>';
@@ -3956,6 +4204,10 @@ async function loadChatThreads() {
         ? 'Self Note'
         : (isGroup ? `${(t.participants || []).length} members · Group` : (t.peerEmail || 'Direct'));
       const iconName = isSelf ? 'notebook-pen' : (isGroup ? 'users' : 'lock');
+      const unread = Number(t.unreadCount) || 0;
+      const unreadBadgeHtml = unread > 0
+        ? `<span class="chat-unread-badge" style="margin-left:4px;">${unread > 99 ? '99+' : unread}</span>`
+        : '';
       btn.innerHTML = `
         <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
           <div class="chat-dp-circle">${renderChatDpHtml(t.avatarUrl)}</div>
@@ -3964,7 +4216,10 @@ async function loadChatThreads() {
             <div class="mono" style="font-size:11px;color:var(--text-tertiary);">${escapeHtml(subText)}</div>
           </div>
         </div>
-        <i data-lucide="${iconName}" style="width:14px;height:14px;color:var(--accent);flex-shrink:0;"></i>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+          ${unreadBadgeHtml}
+          <i data-lucide="${iconName}" style="width:14px;height:14px;color:var(--accent);flex-shrink:0;"></i>
+        </div>
       `;
       listEl.appendChild(btn);
     });
@@ -4294,8 +4549,13 @@ async function openChatThread(thread) {
   }
 
   pushAppHistory({ chatId: thread.id });
-  loadChatThreads();
+  const matchThread = (state.chatThreads || []).find(t => t.id === thread.id);
+  if (matchThread && matchThread.unreadCount) {
+    matchThread.unreadCount = 0;
+    updateChatUnreadBadges(state.chatThreads);
+  }
   await fetchAndRenderChatMessages();
+  loadChatThreads();
 }
 
 // --- WHATSAPP-STYLE GROUP SETTINGS ---
@@ -4584,10 +4844,16 @@ async function handleLeaveGroup() {
 async function markActiveChatThreadRead(chatId) {
   if (!chatId || !state.token) return;
   try {
+    const match = (state.chatThreads || []).find(t => t.id === chatId);
+    if (match && match.unreadCount) {
+      match.unreadCount = 0;
+      updateChatUnreadBadges(state.chatThreads);
+    }
     await fetch(`/api/chat/threads/${encodeURIComponent(chatId)}/read`, {
       method: 'POST',
       headers: { 'Authorization': `Bearer ${state.token}` }
     });
+    loadChatThreads();
   } catch (e) {}
 }
 
@@ -4705,7 +4971,8 @@ async function deleteSelectedChatMessages() {
       if (el) el.remove();
     });
     exitChatSelectionMode();
-    showToast(`Deleted ${ids.length} message(s) from your view`, 'success');
+    loadChatThreads();
+    showToast(`Permanently deleted ${ids.length} message(s)`, 'success');
   } else {
     showToast('Failed to delete messages', 'error');
   }

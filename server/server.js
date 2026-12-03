@@ -1,4 +1,4 @@
-require('dotenv').config();
+require('dotenv').config({ override: true });
 const http = require('http');
 const express = require('express');
 const cors = require('cors');
@@ -307,9 +307,15 @@ app.use((req, res, next) => {
       "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'self';"
     );
   }
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-  res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Expires', '0');
+  if (req.path === '/api/preview' || req.path.startsWith('/api/avatar/') || /^\/api\/chat\/threads\/[^/]+\/avatar$/.test(req.path)) {
+    // Media thumbnails & avatars manage their own private Cache-Control & ETag headers for fast loads
+  } else if (req.method === 'GET' && /\.(js|css|svg|png|jpg|jpeg|webp|woff2?|ico)$/i.test(req.path)) {
+    res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
+  } else {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+  }
   next();
 });
 
@@ -341,7 +347,18 @@ app.use((req, res, next) => {
 
 app.use((req, res, next) => {
   if (req.path === '/emergency.html' && !security.isDirectLocalLoopback(req)) {
-    return res.status(403).send('Emergency Master Console is restricted strictly to physical server host access.');
+    const localUrl = `http://localhost:${PORT}/emergency.html`;
+    return res.status(403).send(
+      '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+      '<title>Emergency Access Restricted</title></head>' +
+      '<body style="margin:0;background:#0a0d12;color:#e4e4e7;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px;">' +
+      '<div style="max-width:480px;background:#11161f;border:1px solid #ef4444;border-radius:12px;padding:24px;">' +
+      '<h2 style="margin:0 0 10px;color:#ef4444;font-size:18px;">Emergency Panel Access Restricted</h2>' +
+      '<p style="margin:0 0 14px;color:#a1a1aa;font-size:14px;line-height:1.55;">For security, the Emergency Master Console cannot be opened over remote tunnel domains (Tailscale HTTPS / Cloudflare).</p>' +
+      '<p style="margin:0 0 16px;color:#d4d4d8;font-size:14px;line-height:1.55;">Open it directly on the server laptop using localhost:</p>' +
+      `<a href="${localUrl}" style="display:inline-block;padding:10px 16px;background:#10b981;color:#041b11;font-weight:600;border-radius:8px;text-decoration:none;font-size:13.5px;">Open ${localUrl}</a>` +
+      '</div></body></html>'
+    );
   }
   next();
 });
@@ -607,7 +624,10 @@ function resolveScopePath(user, scope, subPath = '/', options = {}) {
     throw new Error('Invalid storage scope');
   }
 
-  if (!fs.existsSync(baseDir)) fs.mkdirSync(baseDir, { recursive: true });
+  if (!fs.existsSync(baseDir) && scope !== 'shared_with_me') fs.mkdirSync(baseDir, { recursive: true });
+  if (!fs.existsSync(baseDir)) {
+    throw new Error('Folder not found');
+  }
   const resolvedBase = fs.realpathSync(path.resolve(baseDir));
   const candidate = path.resolve(resolvedBase, cleanSub);
   if (candidate !== resolvedBase && !candidate.startsWith(resolvedBase + path.sep)) {
@@ -1047,6 +1067,35 @@ async function streamDeviceFileRange(deviceId, remoteSubPath, fileName, start, e
   if (!res.writableEnded) res.end();
 }
 
+const encStatusCache = new Map();
+const fileListAuditThrottle = new Map();
+
+function isFileEncryptedCached(filePath, stat) {
+  const sig = `${stat.size}:${Math.trunc(stat.mtimeMs)}`;
+  const cached = encStatusCache.get(filePath);
+  if (cached && cached.sig === sig) return cached.enc;
+  const enc = security.isFileEncryptedAtRest(filePath);
+  if (encStatusCache.size >= 5000) {
+    const firstKey = encStatusCache.keys().next().value;
+    encStatusCache.delete(firstKey);
+  }
+  encStatusCache.set(filePath, { sig, enc });
+  return enc;
+}
+
+function shouldLogFileListAudit(userEmail, targetKey) {
+  const now = Date.now();
+  const key = `${userEmail}:${targetKey}`;
+  const prev = fileListAuditThrottle.get(key) || 0;
+  if (now - prev < 5000) return false;
+  if (fileListAuditThrottle.size >= 1500) {
+    const firstKey = fileListAuditThrottle.keys().next().value;
+    fileListAuditThrottle.delete(firstKey);
+  }
+  fileListAuditThrottle.set(key, now);
+  return true;
+}
+
 app.get('/api/files', authenticateToken, async (req, res) => {
   try {
     const scope = req.query.scope || 'shared';
@@ -1111,7 +1160,13 @@ app.get('/api/files', authenticateToken, async (req, res) => {
     }
 
     const { finalPath, relativePath } = resolveScopePath(req.user, scope, subPath, options);
-    if (!fs.existsSync(finalPath)) return res.status(404).json({ error: 'Folder not found' });
+    if (!fs.existsSync(finalPath)) {
+      if ((scope === 'private' || scope === 'shared') && relativePath === '/') {
+        fs.mkdirSync(finalPath, { recursive: true });
+      } else {
+        return res.status(404).json({ error: 'Folder not found', missingPath: relativePath });
+      }
+    }
 
     const entries = fs.readdirSync(finalPath, { withFileTypes: true });
     const items = entries.map(entry => {
@@ -1170,7 +1225,7 @@ app.get('/api/files', authenticateToken, async (req, res) => {
           ownerName,
           canManage,
           canTransferToPrivate: scope === 'shared' ? Boolean(ownerEmail && ownerEmail === userEmail) : false,
-          encrypted: !isDir && security.isFileEncryptedAtRest(full)
+          encrypted: !isDir && isFileEncryptedCached(full, stat)
         };
       } catch (e) { return null; }
     }).filter(Boolean);
@@ -1191,11 +1246,13 @@ app.get('/api/files', authenticateToken, async (req, res) => {
       return a.name.localeCompare(b.name, undefined, { numeric: true });
     });
 
-    auditUserAction(req, req.user, 'FILE_LIST', {
-      scope,
-      targetPath: relativePath,
-      details: `Viewed ${scope}:${relativePath} (${resultItems.length} items)`
-    });
+    if (shouldLogFileListAudit(userEmail, `${scope}:${relativePath}`)) {
+      auditUserAction(req, req.user, 'FILE_LIST', {
+        scope,
+        targetPath: relativePath,
+        details: `Viewed ${scope}:${relativePath} (${resultItems.length} items)`
+      });
+    }
 
     res.json({ scope, currentPath: relativePath === '/' ? '' : relativePath, items: resultItems });
   } catch (err) {
@@ -1246,8 +1303,22 @@ const uploadEngine = multer.diskStorage({
       }
 
       const { finalPath, relativePath } = resolveScopePath(req.user, scope, subPath, options);
-      if (scope === 'shared' && relativePath !== '/' && fs.existsSync(finalPath) && !canUserManageSharedItem(req.user, relativePath)) {
-        throw new Error('Only the folder owner or Admin can upload inside this shared folder');
+      if (scope === 'shared' && relativePath !== '/') {
+        if (fs.existsSync(finalPath)) {
+          if (!canUserManageSharedItem(req.user, relativePath)) {
+            throw new Error('Only the folder owner or Admin can upload inside this shared folder');
+          }
+        } else {
+          fs.mkdirSync(finalPath, { recursive: true });
+          const parts = relativePath.split('/').filter(Boolean);
+          let accum = '';
+          for (const part of parts) {
+            accum += '/' + part;
+            if (!db.getSharedItemOwner(accum)) {
+              db.setSharedItemOwner(accum, req.user);
+            }
+          }
+        }
       }
       if (!fs.existsSync(finalPath)) fs.mkdirSync(finalPath, { recursive: true });
       cb(null, finalPath);
@@ -1264,9 +1335,17 @@ const uploadEngine = multer.diskStorage({
   }
 });
 
-const upload = multer({ storage: uploadEngine, preservePath: true, limits: { fileSize: 50 * 1024 * 1024 * 1024 } });
+const upload = multer({
+  storage: uploadEngine,
+  preservePath: true,
+  limits: { fileSize: 50 * 1024 * 1024 * 1024, fieldSize: 32 * 1024 * 1024, files: 2500, fields: 5000 }
+});
 
-app.post('/api/upload', authenticateToken, upload.array('files'), async (req, res) => {
+app.post('/api/upload', authenticateToken, (req, res, next) => {
+  req.setTimeout(0);
+  res.setTimeout(0);
+  next();
+}, upload.array('files', 2500), async (req, res) => {
   if (!req.files || req.files.length === 0) return res.status(400).json({ error: 'No files uploaded' });
   const userEmail = getUserEmail(req.user);
   const scope = req.body.scope || 'shared';
@@ -1738,13 +1817,25 @@ app.get('/api/preview', authenticateToken, async (req, res) => {
     const filePath = path.join(finalPath, safeName);
     if (!fs.existsSync(filePath)) return res.status(404).json({ error: 'File not found' });
 
+    const stat = fs.statSync(filePath);
+    const isActiveDoc = ['.html', '.htm', '.svg', '.xhtml', '.xml'].includes(ext);
+    const etag = `W/"${stat.size}-${Math.trunc(stat.mtimeMs)}"`;
+
+    if (!range && !isActiveDoc) {
+      res.setHeader('Cache-Control', 'private, max-age=86400, must-revalidate');
+      res.setHeader('ETag', etag);
+      if (req.headers['if-none-match'] === etag) {
+        return res.status(304).end();
+      }
+    }
+
     const targetAuditPath = (relativePath === '/' ? '' : relativePath) + '/' + safeName;
-    if (shouldLogPreviewAudit(userEmail, `${scope}:${ownerEmail || ''}:${targetAuditPath}`, range)) {
+    if (req.query.thumb !== '1' && shouldLogPreviewAudit(userEmail, `${scope}:${ownerEmail || ''}:${targetAuditPath}`, range)) {
       auditUserAction(req, req.user, 'FILE_PREVIEW', { scope, targetPath: targetAuditPath, details: `Previewed "${safeName}"` });
     }
 
     // Prevent Stored XSS when previewing active HTML/SVG/XML files
-    if (['.html', '.htm', '.svg', '.xhtml', '.xml'].includes(ext)) {
+    if (isActiveDoc) {
       res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       contentType = 'text/plain; charset=utf-8';
     }
@@ -1768,7 +1859,9 @@ app.get('/api/preview', authenticateToken, async (req, res) => {
         });
         return res.end(plain.subarray(parsed.start, parsed.end + 1));
       }
-      res.writeHead(200, { 'Content-Length': fileSize, 'Accept-Ranges': 'bytes', 'Content-Type': contentType, 'Content-Disposition': 'inline' });
+      const hdrs = { 'Content-Length': fileSize, 'Accept-Ranges': 'bytes', 'Content-Type': contentType, 'Content-Disposition': 'inline' };
+      if (!isActiveDoc) { hdrs['Cache-Control'] = 'private, max-age=86400, must-revalidate'; hdrs['ETag'] = etag; }
+      res.writeHead(200, hdrs);
       return res.end(plain);
     }
 
@@ -1793,7 +1886,9 @@ app.get('/api/preview', authenticateToken, async (req, res) => {
         rs.pipe(res);
         return;
       }
-      res.writeHead(200, { 'Content-Length': fileSize, 'Accept-Ranges': 'bytes', 'Content-Type': contentType, 'Content-Disposition': 'inline' });
+      const hdrs = { 'Content-Length': fileSize, 'Accept-Ranges': 'bytes', 'Content-Type': contentType, 'Content-Disposition': 'inline' };
+      if (!isActiveDoc) { hdrs['Cache-Control'] = 'private, max-age=86400, must-revalidate'; hdrs['ETag'] = etag; }
+      res.writeHead(200, hdrs);
       const rs = security.createDecryptedReadStream(filePath);
       res.once('close', () => { if (!rs.destroyed) rs.destroy(); });
       rs.on('error', () => { if (!res.destroyed) res.end(); });
@@ -1801,7 +1896,6 @@ app.get('/api/preview', authenticateToken, async (req, res) => {
       return;
     }
 
-    const stat = fs.statSync(filePath);
     const fileSize = stat.size;
     if (range) {
       const parsed = parseHttpRange(range, fileSize);
@@ -1818,7 +1912,9 @@ app.get('/api/preview', authenticateToken, async (req, res) => {
       });
       pipeFileStreamWithCleanup(filePath, { start: parsed.start, end: parsed.end, highWaterMark: 256 * 1024 }, res);
     } else {
-      res.writeHead(200, { 'Content-Length': fileSize, 'Accept-Ranges': 'bytes', 'Content-Type': contentType, 'Content-Disposition': 'inline' });
+      const hdrs = { 'Content-Length': fileSize, 'Accept-Ranges': 'bytes', 'Content-Type': contentType, 'Content-Disposition': 'inline' };
+      if (!isActiveDoc) { hdrs['Cache-Control'] = 'private, max-age=86400, must-revalidate'; hdrs['ETag'] = etag; }
+      res.writeHead(200, hdrs);
       pipeFileStreamWithCleanup(filePath, { highWaterMark: 256 * 1024 }, res);
     }
   } catch (err) {
@@ -2971,7 +3067,8 @@ app.get('/api/emergency/data', verifyEmergencyAuth, (req, res) => {
     name: u.name,
     email: u.email,
     role: u.role,
-    status: u.status || 'active'
+    status: u.status || 'active',
+    otpEnabled: Boolean(u.otpEnabled)
   }));
   const auditLogs = db.getAuditLogs({ limit: 500 });
   res.json({ users, auditLogs });
@@ -2979,7 +3076,7 @@ app.get('/api/emergency/data', verifyEmergencyAuth, (req, res) => {
 
 app.post('/api/emergency/user-action', verifyEmergencyAuth, (req, res) => {
   try {
-    const { action, userId, newRole, newStatus, newPassword } = req.body;
+    const { action, userId, newRole, newStatus, newPassword, newEmail, otpEnabled } = req.body;
     if (action === 'change_role') {
       const updated = db.updateUserRole(userId, newRole);
       db.logAudit({ actorName: 'Physical Host', actorRole: 'host', action: 'EMERGENCY_ROLE_CHANGE', targetPath: updated.email, details: `Host changed role of ${updated.email} to ${newRole}` });
@@ -2990,7 +3087,23 @@ app.post('/api/emergency/user-action', verifyEmergencyAuth, (req, res) => {
       db.logAudit({ actorName: 'Physical Host', actorRole: 'host', action: 'EMERGENCY_STATUS_CHANGE', targetPath: updated.email, details: `Host changed status of ${updated.email} to ${newStatus}` });
       return res.json({ message: `Status changed to ${newStatus}` });
     }
+    if (action === 'toggle_otp') {
+      const updated = db.updateUserOtp(userId, Boolean(otpEnabled));
+      db.logAudit({ actorName: 'Physical Host', actorRole: 'host', action: 'EMERGENCY_OTP_TOGGLE', targetPath: updated.email, details: `Host ${updated.otpEnabled ? 'enabled' : 'disabled'} Email OTP for ${updated.email}` });
+      return res.json({ message: `Email OTP ${updated.otpEnabled ? 'enabled' : 'disabled'} for ${updated.email}` });
+    }
+    if (action === 'change_email') {
+      if (!newEmail || !String(newEmail).includes('@')) {
+        return res.status(400).json({ error: 'Valid email address is required' });
+      }
+      const updated = db.updateUserDetails(userId, { email: newEmail });
+      db.logAudit({ actorName: 'Physical Host', actorRole: 'host', action: 'EMERGENCY_EMAIL_CHANGE', targetPath: updated.email, details: `Host changed email to ${updated.email}` });
+      return res.json({ message: `Email updated to ${updated.email}` });
+    }
     if (action === 'reset_password') {
+      if (!newPassword || String(newPassword).trim().length < 4) {
+        return res.status(400).json({ error: 'Password must be at least 4 characters' });
+      }
       db.updateUserPassword(userId, newPassword);
       const u = db.findUserById(userId);
       db.logAudit({ actorName: 'Physical Host', actorRole: 'host', action: 'EMERGENCY_PASSWORD_RESET', targetPath: u?.email || userId, details: `Host reset password for ${u?.email || userId}` });
@@ -3070,7 +3183,9 @@ app.get('/api/chat/threads', authenticateToken, (req, res) => {
   deliveredUpdates.forEach(u => {
     sendChatSseEvent([u.senderEmail], { kind: 'receipt', ...u });
   });
-  res.json({ threads: db.getUserChatThreads(userEmail) });
+  const threads = db.getUserChatThreads(userEmail);
+  const totalUnreadCount = threads.reduce((acc, t) => acc + (t.unreadCount || 0), 0);
+  res.json({ threads, totalUnreadCount });
 });
 
 app.post('/api/chat/threads', authenticateToken, (req, res) => {
@@ -3105,9 +3220,18 @@ app.post('/api/chat/threads', authenticateToken, (req, res) => {
 
 app.delete('/api/chat/threads/:chatId', authenticateToken, (req, res) => {
   const userEmail = getUserEmail(req.user);
-  const ok = db.markChatThreadDeletedForUser(req.params.chatId, userEmail);
-  if (!ok) return res.status(404).json({ error: 'Chat not found' });
-  auditUserAction(req, req.user, 'CHAT_THREAD_HIDDEN', { targetPath: req.params.chatId, details: 'Deleted chat from user view (retained encrypted up to 6 months)' });
+  const { chatBlobs, avatars } = ensureStorageStructure();
+  const removedThread = db.markChatThreadDeletedForUser(req.params.chatId, userEmail, chatBlobs);
+  if (!removedThread) return res.status(404).json({ error: 'Chat not found' });
+  try {
+    for (const f of fs.readdirSync(avatars)) {
+      if (f.startsWith(`grp_${req.params.chatId}.`)) {
+        try { fs.unlinkSync(path.join(avatars, f)); } catch (e) {}
+      }
+    }
+  } catch (e) {}
+  sendChatSseEvent(removedThread.participants || [userEmail], { kind: 'thread_deleted', chatId: req.params.chatId });
+  auditUserAction(req, req.user, 'CHAT_THREAD_DELETED', { targetPath: req.params.chatId, details: 'Permanently deleted chat thread, messages, and attachments immediately' });
   res.json({ success: true });
 });
 
@@ -3298,16 +3422,30 @@ app.post('/api/chat/messages', authenticateToken, (req, res) => {
 app.post('/api/chat/messages/bulk-delete', authenticateToken, (req, res) => {
   const userEmail = getUserEmail(req.user);
   const { ids = [] } = req.body;
-  const count = db.markChatMessagesBulkDeletedForUser(ids, userEmail);
-  auditUserAction(req, req.user, 'CHAT_MESSAGES_BULK_DELETED', { details: `Removed ${count} encrypted message(s) from user view` });
-  res.json({ success: true, count });
+  const { chatBlobs } = ensureStorageStructure();
+  const result = db.markChatMessagesBulkDeletedForUser(ids, userEmail, chatBlobs);
+  const byChat = new Map();
+  for (const item of result.deleted) {
+    if (!byChat.has(item.chatId)) byChat.set(item.chatId, { participants: item.participants, ids: [] });
+    byChat.get(item.chatId).ids.push(item.id);
+  }
+  for (const [chatId, entry] of byChat.entries()) {
+    sendChatSseEvent(entry.participants, { kind: 'messages_deleted', chatId, ids: entry.ids });
+  }
+  auditUserAction(req, req.user, 'CHAT_MESSAGES_BULK_DELETED', { details: `Permanently deleted ${result.count} encrypted message(s) immediately` });
+  res.json({ success: true, count: result.count });
 });
 
 app.delete('/api/chat/messages/:id', authenticateToken, (req, res) => {
   const userEmail = getUserEmail(req.user);
-  const ok = db.markChatMessageDeletedForUser(req.params.id, userEmail);
-  if (!ok) return res.status(404).json({ error: 'Message not found' });
-  auditUserAction(req, req.user, 'CHAT_MESSAGE_DELETED_USER', { targetPath: req.params.id, details: 'Removed encrypted message from user view' });
+  const { chatBlobs } = ensureStorageStructure();
+  const result = db.markChatMessagesBulkDeletedForUser([req.params.id], userEmail, chatBlobs);
+  if (result.count === 0) return res.status(404).json({ error: 'Message not found' });
+  const deletedItem = result.deleted[0];
+  if (deletedItem) {
+    sendChatSseEvent(deletedItem.participants, { kind: 'messages_deleted', chatId: deletedItem.chatId, ids: [deletedItem.id] });
+  }
+  auditUserAction(req, req.user, 'CHAT_MESSAGE_DELETED_USER', { targetPath: req.params.id, details: 'Permanently deleted encrypted message immediately' });
   res.json({ success: true });
 });
 

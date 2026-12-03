@@ -96,6 +96,7 @@
               <th>User Name & Email</th>
               <th>Role</th>
               <th>Status</th>
+              <th>2FA OTP</th>
               <th>Master Actions</th>
             </tr>
           </thead>
@@ -139,6 +140,31 @@
         <div class="modal-actions">
           <button type="button" class="btn-secondary" onclick="document.getElementById('emResetModal').classList.remove('active')">Cancel</button>
           <button type="submit" class="btn-primary">Update Password</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Change Email Modal -->
+  <div id="emEmailModal" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-box">
+          <i data-lucide="mail"></i>
+          <h3>Change User Email ID</h3>
+        </div>
+        <button class="btn-icon" onclick="document.getElementById('emEmailModal').classList.remove('active')">&times;</button>
+      </div>
+      <form onsubmit="submitChangeEmail(event)">
+        <input type="hidden" id="emEmailUserId">
+        <p style="font-size: 13px; color: var(--text-secondary); margin-bottom: 12px;">Current email: <strong id="emCurrentEmailLabel" style="color: var(--accent);"></strong></p>
+        <div class="input-group">
+          <label>New Email Address</label>
+          <input type="email" id="emNewEmailInput" required placeholder="user@example.com">
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary" onclick="document.getElementById('emEmailModal').classList.remove('active')">Cancel</button>
+          <button type="submit" class="btn-primary">Update Email</button>
         </div>
       </form>
     </div>
@@ -236,7 +262,16 @@
             <span class="badge-status ${u.status || 'active'}">${u.status || 'active'}</span>
           </td>
           <td>
-            <div style="display: flex; gap: 8px;">
+            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+              <span class="badge-status ${u.otpEnabled ? 'active' : ''}" style="${u.otpEnabled ? '' : 'opacity:0.65;'}">${u.otpEnabled ? 'Enabled' : 'Disabled'}</span>
+              <button class="btn-secondary" style="height: 28px; padding: 0 8px; font-size: 11.5px;" onclick="toggleUserOtp('${u.id}', ${u.otpEnabled ? 'false' : 'true'})">
+                ${u.otpEnabled ? 'Disable OTP' : 'Enable OTP'}
+              </button>
+            </div>
+          </td>
+          <td>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <button class="btn-secondary" style="height: 32px; padding: 0 10px; font-size: 12px;" onclick="openEmailModal('${u.id}', '${escapeHtml(u.email)}')">Change Email</button>
               <button class="btn-secondary" style="height: 32px; padding: 0 10px; font-size: 12px;" onclick="openResetModal('${u.id}', '${escapeHtml(u.email)}')">Reset Password</button>
               ${u.status === 'suspended'
                 ? `<button class="btn-primary" style="height: 32px; padding: 0 10px; font-size: 12px;" onclick="updateStatus('${u.id}', 'active')">Unsuspend</button>`
@@ -294,6 +329,25 @@
       const newPassword = document.getElementById('emResetPasswordInput').value;
       document.getElementById('emResetModal').classList.remove('active');
       await sendAction({ action: 'reset_password', userId, newPassword });
+    }
+
+    function openEmailModal(id, email) {
+      document.getElementById('emEmailUserId').value = id;
+      document.getElementById('emCurrentEmailLabel').textContent = email;
+      document.getElementById('emNewEmailInput').value = email;
+      document.getElementById('emEmailModal').classList.add('active');
+    }
+
+    async function submitChangeEmail(e) {
+      e.preventDefault();
+      const userId = document.getElementById('emEmailUserId').value;
+      const newEmail = document.getElementById('emNewEmailInput').value.trim();
+      document.getElementById('emEmailModal').classList.remove('active');
+      await sendAction({ action: 'change_email', userId, newEmail });
+    }
+
+    async function toggleUserOtp(userId, nextOtp) {
+      await sendAction({ action: 'toggle_otp', userId, otpEnabled: Boolean(nextOtp) });
     }
 
     async function updateRole(userId, newRole) {

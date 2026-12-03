@@ -165,6 +165,7 @@ function openDatabase() {
     msgsByChatAll: db.prepare('SELECT id, data FROM chat_messages WHERE chat_id = ?'),
     msgsPendingDeliveryByChat: db.prepare('SELECT id, data FROM chat_messages WHERE pending_delivery = 1 AND chat_id = ?'),
     msgsPendingReadByChat: db.prepare('SELECT id, data FROM chat_messages WHERE chat_id = ? AND pending_read = 1 AND sender_email != ?'),
+    msgsPendingReadByUser: db.prepare('SELECT chat_id, data FROM chat_messages WHERE pending_read = 1 AND sender_email != ?'),
     msgById: db.prepare('SELECT id, data FROM chat_messages WHERE id = ?'),
     msgByAttachment: db.prepare('SELECT id, data FROM chat_messages WHERE attachment_id = ?'),
     msgsExpired: db.prepare('SELECT id, data FROM chat_messages WHERE expires_at IS NOT NULL AND expires_at <= ?'),
@@ -687,6 +688,58 @@ function markMessagesDeletedForUserInChat(chatId, userEmail) {
   });
 }
 
+function getUnreadCountsByUser(userEmail, nowMs = Date.now()) {
+  const target = String(userEmail || '').toLowerCase();
+  const counts = {};
+  if (!target) return counts;
+  const rows = stmts.msgsPendingReadByUser.all(target);
+  for (const r of rows) {
+    const m = dec(r.data, null);
+    if (!m) continue;
+    if (m.expiresAt && Number(m.expiresAt) <= nowMs) continue;
+    if (Array.isArray(m.deletedFor) && m.deletedFor.includes(target)) continue;
+    const readBy = Array.isArray(m.readBy) ? m.readBy.map(x => String(x).toLowerCase()) : [];
+    if (readBy.includes(target)) continue;
+    counts[r.chat_id] = (counts[r.chat_id] || 0) + 1;
+  }
+  return counts;
+}
+
+function deleteThreadAndMessagesImmediately(chatId, onRemoveBlob) {
+  const th = threadsById.get(chatId);
+  if (!th) return null;
+  withTransaction(() => {
+    const rows = stmts.msgsByChatAll.all(chatId);
+    for (const r of rows) {
+      const m = dec(r.data, null);
+      if (m && m.attachmentId && onRemoveBlob) onRemoveBlob(m.attachmentId);
+      stmts.msgDeleteById.run(r.id);
+    }
+    stmts.threadDelete.run(chatId);
+  });
+  threadsById.delete(chatId);
+  return { ...th };
+}
+
+function deleteMessageIdsImmediately(msgIds, userEmail, threadLookupFn, onRemoveBlob) {
+  const target = String(userEmail || '').toLowerCase();
+  const deleted = [];
+  withTransaction(() => {
+    for (const id of msgIds) {
+      const row = stmts.msgById.get(id);
+      if (!row) continue;
+      const m = dec(row.data, null);
+      if (!m) continue;
+      const thread = threadLookupFn(m.chatId, target);
+      if (!thread) continue;
+      if (m.attachmentId && onRemoveBlob) onRemoveBlob(m.attachmentId);
+      stmts.msgDeleteById.run(m.id);
+      deleted.push({ id: m.id, chatId: m.chatId, participants: thread.participants || [] });
+    }
+  });
+  return deleted;
+}
+
 function markMessageIdsDeletedForUser(msgIds, userEmail, threadLookupFn) {
   const target = String(userEmail || '').toLowerCase();
   let count = 0;
@@ -831,9 +884,12 @@ module.exports = {
   insertMessage,
   getMessagesByChat,
   getMessagesPendingDeliveryForUser,
+  getUnreadCountsByUser,
   markMessagesReadInChat,
   markMessagesDeletedForUserInChat,
   markMessageIdsDeletedForUser,
+  deleteThreadAndMessagesImmediately,
+  deleteMessageIdsImmediately,
   findMessageByAttachmentId,
   purgeChatMessages,
   appendAuditLog,

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'private-server-static-v14';
+const CACHE_NAME = 'private-server-static-v15';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',

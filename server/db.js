@@ -4,8 +4,10 @@ const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const security = require('./security');
 const sqliteStore = require('./sqlite-store');
+const envSync = require('./env-sync');
 
 const activeOTPs = new Map();
+let envBootSynced = false;
 
 function buildDefaultAdmin() {
   const salt = bcrypt.genSaltSync(10);
@@ -26,8 +28,254 @@ function buildDefaultAdmin() {
   };
 }
 
+function moveOrMergeDirectory(srcDir, dstDir) {
+  if (!fs.existsSync(srcDir) || srcDir === dstDir) return;
+  if (!fs.existsSync(dstDir)) {
+    fs.mkdirSync(path.dirname(dstDir), { recursive: true });
+    try {
+      fs.renameSync(srcDir, dstDir);
+      return;
+    } catch (e) {}
+  }
+  fs.mkdirSync(dstDir, { recursive: true });
+  for (const ent of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const s = path.join(srcDir, ent.name);
+    const d = path.join(dstDir, ent.name);
+    if (ent.isDirectory()) {
+      moveOrMergeDirectory(s, d);
+    } else if (!fs.existsSync(d)) {
+      try { fs.renameSync(s, d); } catch (e) { fs.copyFileSync(s, d); fs.unlinkSync(s); }
+    }
+  }
+  try { fs.rmSync(srcDir, { recursive: true, force: true }); } catch (e) {}
+}
+
+function migrateUserEmailReferences(oldEmail, newEmail) {
+  const oldClean = String(oldEmail || '').trim().toLowerCase();
+  const newClean = String(newEmail || '').trim().toLowerCase();
+  if (!oldClean || !newClean || oldClean === newClean) return;
+
+  const storageRoot = path.resolve(process.env.STORAGE_ROOT || path.join(__dirname, '..', 'storage'));
+  moveOrMergeDirectory(path.join(storageRoot, 'users', oldClean), path.join(storageRoot, 'users', newClean));
+  moveOrMergeDirectory(path.join(storageRoot, 'backups', oldClean), path.join(storageRoot, 'backups', newClean));
+
+  const sharedMap = { ...(sqliteStore.getKv('shared_owners', {}) || {}) };
+  let sharedChanged = false;
+  for (const k of Object.keys(sharedMap)) {
+    if (sharedMap[k] && String(sharedMap[k].ownerEmail || '').toLowerCase() === oldClean) {
+      sharedMap[k] = { ...sharedMap[k], ownerEmail: newClean };
+      sharedChanged = true;
+    }
+  }
+  if (sharedChanged) sqliteStore.setKv('shared_owners', sharedMap);
+
+  const secMap = { ...(sqliteStore.getKv('folder_security', {}) || {}) };
+  const nextSecMap = {};
+  let secChanged = false;
+  for (const [key, entry] of Object.entries(secMap)) {
+    let nextKey = key;
+    const prefix = `private:${oldClean}:`;
+    if (key.startsWith(prefix)) {
+      nextKey = `private:${newClean}:${key.slice(prefix.length)}`;
+      secChanged = true;
+    }
+    const nextEntry = entry ? { ...entry } : {};
+    if (String(nextEntry.owner || '').toLowerCase() === oldClean) {
+      nextEntry.owner = newClean;
+      secChanged = true;
+    }
+    if (Array.isArray(nextEntry.allowedUsers) && nextEntry.allowedUsers.includes(oldClean)) {
+      nextEntry.allowedUsers = Array.from(new Set(nextEntry.allowedUsers.map(u => u === oldClean ? newClean : u)));
+      secChanged = true;
+    }
+    nextSecMap[nextKey] = nextEntry;
+  }
+  if (secChanged) sqliteStore.setKv('folder_security', nextSecMap);
+
+  const backupsList = sqliteStore.getKv('backups_meta', []);
+  if (Array.isArray(backupsList)) {
+    let bChanged = false;
+    const nextBackups = backupsList.map(b => {
+      if (b && String(b.ownerEmail || '').toLowerCase() === oldClean) {
+        bChanged = true;
+        return { ...b, ownerEmail: newClean };
+      }
+      return b;
+    });
+    if (bChanged) sqliteStore.setKv('backups_meta', nextBackups);
+  }
+
+  for (const dev of sqliteStore.getAllDevices()) {
+    let dChanged = false;
+    const copy = { ...dev };
+    if (String(copy.ownerEmail || '').toLowerCase() === oldClean) {
+      copy.ownerEmail = newClean;
+      dChanged = true;
+    }
+    if (Array.isArray(copy.allowedUsers) && copy.allowedUsers.some(x => String(x || '').toLowerCase() === oldClean)) {
+      copy.allowedUsers = Array.from(new Set(copy.allowedUsers.map(x => String(x || '').toLowerCase() === oldClean ? newClean : x)));
+      dChanged = true;
+    }
+    if (dChanged) sqliteStore.upsertDevice(copy);
+  }
+
+  const chatKeys = { ...(sqliteStore.getKv('chat_keys', {}) || {}) };
+  if (chatKeys[oldClean]) {
+    chatKeys[newClean] = chatKeys[oldClean];
+    delete chatKeys[oldClean];
+    sqliteStore.setKv('chat_keys', chatKeys);
+  }
+
+  for (const th of sqliteStore.getAllThreads()) {
+    let tChanged = false;
+    const copy = { ...th };
+    if (String(copy.ownerEmail || '').toLowerCase() === oldClean) { copy.ownerEmail = newClean; tChanged = true; }
+    if (String(copy.participantEmail || '').toLowerCase() === oldClean) { copy.participantEmail = newClean; tChanged = true; }
+    if (Array.isArray(copy.participants) && copy.participants.includes(oldClean)) {
+      copy.participants = Array.from(new Set(copy.participants.map(p => p === oldClean ? newClean : p)));
+      tChanged = true;
+    }
+    if (Array.isArray(copy.admins) && copy.admins.includes(oldClean)) {
+      copy.admins = Array.from(new Set(copy.admins.map(a => a === oldClean ? newClean : a)));
+      tChanged = true;
+    }
+    if (copy.sealedKeys && copy.sealedKeys[oldClean]) {
+      copy.sealedKeys = { ...copy.sealedKeys, [newClean]: copy.sealedKeys[oldClean] };
+      delete copy.sealedKeys[oldClean];
+      tChanged = true;
+    }
+    if (tChanged) sqliteStore.upsertThread(copy);
+  }
+
+  try {
+    sqliteStore.revokeSessionsMatching(s => String(s.userEmail || '').toLowerCase() === oldClean);
+  } catch (e) {}
+}
+
+function getEffectiveEnvAdminConfig() {
+  const fileEnv = envSync.readEnvFileValues();
+  const rawName = (fileEnv.INITIAL_ADMIN_NAME !== undefined ? fileEnv.INITIAL_ADMIN_NAME : process.env.INITIAL_ADMIN_NAME) || '';
+  const rawEmail = (fileEnv.INITIAL_ADMIN_EMAIL !== undefined ? fileEnv.INITIAL_ADMIN_EMAIL : process.env.INITIAL_ADMIN_EMAIL) || '';
+  const rawPassword = (fileEnv.INITIAL_ADMIN_PASSWORD !== undefined ? fileEnv.INITIAL_ADMIN_PASSWORD : process.env.INITIAL_ADMIN_PASSWORD) || '';
+  return {
+    name: String(rawName).trim(),
+    email: String(rawEmail).trim().toLowerCase(),
+    password: String(rawPassword)
+  };
+}
+
+function saveEnvAdminSnapshot(cfg) {
+  sqliteStore.setKv('env_admin_snapshot', {
+    name: String(cfg?.name || ''),
+    email: String(cfg?.email || '').toLowerCase(),
+    passwordHash: cfg?.password ? crypto.createHash('sha256').update(String(cfg.password)).digest('hex') : ''
+  });
+}
+
+function syncAdminRecordToEnv(adminUser, plainPassword = null) {
+  if (!adminUser || adminUser.id !== 'admin_1') return;
+  try {
+    const updates = {
+      INITIAL_ADMIN_NAME: adminUser.name,
+      INITIAL_ADMIN_EMAIL: adminUser.email
+    };
+    if (plainPassword && String(plainPassword).trim().length >= 4) {
+      updates.INITIAL_ADMIN_PASSWORD = String(plainPassword).trim();
+    }
+    envSync.updateEnvKeys(updates);
+    const current = getEffectiveEnvAdminConfig();
+    saveEnvAdminSnapshot({
+      name: adminUser.name,
+      email: adminUser.email,
+      password: (plainPassword && String(plainPassword).trim()) ? String(plainPassword).trim() : current.password
+    });
+  } catch (e) {}
+}
+
+function syncAdminFromEnvOnBoot(force = false) {
+  if (envBootSynced && !force) return;
+  envBootSynced = true;
+  try {
+    const admin = sqliteStore.findUserById('admin_1');
+    if (!admin) return;
+    const cfg = getEffectiveEnvAdminConfig();
+    const prevSnap = sqliteStore.getKv('env_admin_snapshot', null);
+    const passDigest = cfg.password ? crypto.createHash('sha256').update(String(cfg.password)).digest('hex') : '';
+
+    // Check if .env was changed since last known snapshot (or first run with .env values set)
+    const envChanged = !prevSnap
+      || (cfg.name && cfg.name !== prevSnap.name)
+      || (cfg.email && cfg.email !== prevSnap.email)
+      || (passDigest && passDigest !== prevSnap.passwordHash);
+
+    if (!envChanged) return;
+
+    let modified = false;
+    let shouldRevoke = false;
+    const oldEmail = String(admin.email || '').toLowerCase();
+
+    if (cfg.name && cfg.name !== admin.name) {
+      admin.name = cfg.name;
+      modified = true;
+    }
+    if (cfg.email && cfg.email.includes('@') && cfg.email !== oldEmail) {
+      const dup = sqliteStore.findUserByEmail(cfg.email);
+      if (!dup || dup.id === admin.id) {
+        admin.email = cfg.email;
+        modified = true;
+        shouldRevoke = true;
+      }
+    }
+    if (cfg.password && cfg.password.trim().length >= 4) {
+      const trimmedPass = cfg.password.trim();
+      let matches = false;
+      try { matches = bcrypt.compareSync(trimmedPass, admin.passwordHash); } catch (e) {}
+      if (!matches) {
+        admin.passwordHash = bcrypt.hashSync(trimmedPass, 10);
+        modified = true;
+        shouldRevoke = true;
+      }
+    }
+
+    if (modified) {
+      sqliteStore.upsertUser(admin);
+      if (admin.email && admin.email !== oldEmail) {
+        migrateUserEmailReferences(oldEmail, admin.email);
+      }
+      if (shouldRevoke) {
+        try {
+          sqliteStore.revokeSessionsMatching(s => s.userId === admin.id || String(s.userEmail || '').toLowerCase() === oldEmail);
+        } catch (e) {}
+      }
+    }
+
+    // Sync limits if SERVER_STORAGE_LIMIT_GB / SERVER_RAM_LIMIT_MB in .env changed since snapshot
+    const fileEnv = envSync.readEnvFileValues();
+    const envStorageGB = Number(fileEnv.SERVER_STORAGE_LIMIT_GB || process.env.SERVER_STORAGE_LIMIT_GB || 0);
+    const envRamMB = Number(fileEnv.SERVER_RAM_LIMIT_MB || process.env.SERVER_RAM_LIMIT_MB || 0);
+    const prevLim = sqliteStore.getKv('env_limits_snapshot', null);
+    if (!prevLim || (envStorageGB >= 1 && envStorageGB !== prevLim.storageGB) || (envRamMB >= 128 && envRamMB !== prevLim.ramMB)) {
+      const saved = { ...(sqliteStore.getKv('settings', {}) || {}) };
+      if (envStorageGB >= 1) saved.serverStorageLimitGB = Math.round(envStorageGB);
+      if (envRamMB >= 128) saved.serverRamLimitMB = Math.round(envRamMB);
+      sqliteStore.setKv('settings', saved);
+      sqliteStore.setKv('env_limits_snapshot', {
+        storageGB: envStorageGB >= 1 ? Math.round(envStorageGB) : (saved.serverStorageLimitGB || 100),
+        ramMB: envRamMB >= 128 ? Math.round(envRamMB) : (saved.serverRamLimitMB || 1024)
+      });
+    }
+
+    saveEnvAdminSnapshot({
+      name: admin.name,
+      email: admin.email,
+      password: cfg.password
+    });
+  } catch (e) {}
+}
+
 function initDb() {
   sqliteStore.initStore(buildDefaultAdmin);
+  syncAdminFromEnvOnBoot();
 }
 
 function getUsers() {
@@ -139,8 +387,12 @@ function updateUserQuota(id, storageQuotaMB) {
 function updateUserPassword(id, newPassword) {
   const user = findUserById(id);
   if (!user) throw new Error('User not found');
-  user.passwordHash = bcrypt.hashSync(newPassword, 10);
+  const trimmed = String(newPassword || '').trim();
+  user.passwordHash = bcrypt.hashSync(trimmed, 10);
   sqliteStore.upsertUser(user);
+  if (user.id === 'admin_1') {
+    syncAdminRecordToEnv(user, trimmed);
+  }
   if (user.email) revokeAllUserSessions(user.email);
   return true;
 }
@@ -148,6 +400,9 @@ function updateUserPassword(id, newPassword) {
 function updateUserDetails(id, updates = {}) {
   const user = findUserById(id);
   if (!user) throw new Error('User not found');
+  const oldEmail = String(user.email || '').toLowerCase();
+  let emailChanged = false;
+  let plainPasswordChanged = null;
 
   if (updates.name && updates.name.trim()) user.name = updates.name.trim();
   if (updates.email && updates.email.trim()) {
@@ -155,7 +410,10 @@ function updateUserDetails(id, updates = {}) {
     if (!cleanEmail.includes('@')) throw new Error('Valid email address required');
     const duplicate = findUserByEmail(cleanEmail);
     if (duplicate && duplicate.id !== id) throw new Error('Email address already in use by another user');
-    user.email = cleanEmail;
+    if (cleanEmail !== oldEmail) {
+      user.email = cleanEmail;
+      emailChanged = true;
+    }
   }
   if (updates.role && ['admin', 'user'].includes(updates.role)) {
     if (user.id === 'admin_1' && updates.role !== 'admin') {
@@ -179,11 +437,20 @@ function updateUserDetails(id, updates = {}) {
     user.canAccessShared = Boolean(updates.canAccessShared);
   }
   if (updates.password && updates.password.trim().length >= 4) {
-    user.passwordHash = bcrypt.hashSync(updates.password.trim(), 10);
+    plainPasswordChanged = updates.password.trim();
+    user.passwordHash = bcrypt.hashSync(plainPasswordChanged, 10);
   }
 
   const saved = sqliteStore.upsertUser(user);
+  if (emailChanged) {
+    migrateUserEmailReferences(oldEmail, saved.email);
+  }
+  if (saved.id === 'admin_1') {
+    syncAdminRecordToEnv(saved, plainPasswordChanged);
+  }
   if (saved.status === 'suspended' && saved.email) {
+    revokeAllUserSessions(saved.email);
+  } else if (plainPasswordChanged && saved.email) {
     revokeAllUserSessions(saved.email);
   }
   return saved;
@@ -695,13 +962,23 @@ function getSettings() {
 function updateServerLimits({ storageLimitGB, ramLimitMB }) {
   initDb();
   const saved = { ...(sqliteStore.getKv('settings', {}) || {}) };
+  const envUpdates = {};
   if (storageLimitGB !== undefined && Number(storageLimitGB) >= 1) {
     saved.serverStorageLimitGB = Math.round(Number(storageLimitGB));
+    envUpdates.SERVER_STORAGE_LIMIT_GB = saved.serverStorageLimitGB;
   }
   if (ramLimitMB !== undefined && Number(ramLimitMB) >= 128) {
     saved.serverRamLimitMB = Math.round(Number(ramLimitMB));
+    envUpdates.SERVER_RAM_LIMIT_MB = saved.serverRamLimitMB;
   }
   sqliteStore.setKv('settings', saved);
+  if (Object.keys(envUpdates).length > 0) {
+    try { envSync.updateEnvKeys(envUpdates); } catch (e) {}
+    sqliteStore.setKv('env_limits_snapshot', {
+      storageGB: saved.serverStorageLimitGB || Number(process.env.SERVER_STORAGE_LIMIT_GB || 100),
+      ramMB: saved.serverRamLimitMB || Number(process.env.SERVER_RAM_LIMIT_MB || 1024)
+    });
+  }
   return getSettings();
 }
 
@@ -1112,6 +1389,7 @@ function getUserChatThreads(userEmail) {
   const target = String(userEmail || '').trim().toLowerCase();
   const meObj = findUserByEmail(target);
   const myAvatarUrl = meObj?.avatarFile ? `/api/avatar/${encodeURIComponent(target)}?v=${meObj.avatarUpdatedAt || 1}` : null;
+  const unreadByChat = sqliteStore.getUnreadCountsByUser(target, Date.now());
   return getChatThreadsRaw()
     .filter(t => Array.isArray(t.participants) && t.participants.includes(target) && !(t.deletedFor || []).includes(target))
     .sort((a, b) => new Date(b.updatedAt || b.createdAt || 0).getTime() - new Date(a.updatedAt || a.createdAt || 0).getTime())
@@ -1131,22 +1409,18 @@ function getUserChatThreads(userEmail) {
         ...t,
         displayName,
         peerEmail,
-        avatarUrl
+        avatarUrl,
+        unreadCount: t.type === 'self' ? 0 : Number(unreadByChat[t.id] || 0)
       };
     });
 }
 
-function markChatThreadDeletedForUser(chatId, userEmail) {
+function markChatThreadDeletedForUser(chatId, userEmail, blobsDir = '') {
   const target = String(userEmail || '').trim().toLowerCase();
   const thread = getChatThreadByIdForUser(chatId, target);
-  if (!thread) return false;
-  const del = Array.isArray(thread.deletedFor) ? [...thread.deletedFor] : [];
-  if (!del.includes(target)) del.push(target);
-  thread.deletedFor = del;
-  thread.updatedAt = new Date().toISOString();
-  sqliteStore.upsertThread(thread);
-  sqliteStore.markMessagesDeletedForUserInChat(chatId, target);
-  return true;
+  if (!thread) return null;
+  const resolvedBlobs = blobsDir || path.join(path.resolve(process.env.STORAGE_ROOT || path.join(__dirname, '..', 'storage')), 'chat_blobs');
+  return sqliteStore.deleteThreadAndMessagesImmediately(chatId, (blobId) => overwriteAndRemoveBlob(resolvedBlobs, blobId));
 }
 
 function computeMessageDeliveryStatus(msg, thread) {
@@ -1226,16 +1500,18 @@ function getChatMessagesForUser(chatId, userEmail) {
     .map(m => ({ ...m, deliveryStatus: computeMessageDeliveryStatus(m, thread) }));
 }
 
-function markChatMessageDeletedForUser(msgId, userEmail) {
-  return markChatMessagesBulkDeletedForUser([msgId], userEmail) > 0;
+function markChatMessageDeletedForUser(msgId, userEmail, blobsDir = '') {
+  return markChatMessagesBulkDeletedForUser([msgId], userEmail, blobsDir).deleted.length > 0;
 }
 
-function markChatMessagesBulkDeletedForUser(msgIds, userEmail) {
+function markChatMessagesBulkDeletedForUser(msgIds, userEmail, blobsDir = '') {
   initDb();
   const target = String(userEmail || '').trim().toLowerCase();
   const idList = Array.from(new Set(Array.isArray(msgIds) ? msgIds : []));
-  if (idList.length === 0) return 0;
-  return sqliteStore.markMessageIdsDeletedForUser(idList, target, getChatThreadByIdForUser);
+  if (idList.length === 0) return { count: 0, deleted: [] };
+  const resolvedBlobs = blobsDir || path.join(path.resolve(process.env.STORAGE_ROOT || path.join(__dirname, '..', 'storage')), 'chat_blobs');
+  const deleted = sqliteStore.deleteMessageIdsImmediately(idList, target, getChatThreadByIdForUser, (blobId) => overwriteAndRemoveBlob(resolvedBlobs, blobId));
+  return { count: deleted.length, deleted };
 }
 
 function getChatAttachmentRecordForUser(blobId, userEmail) {
@@ -1276,6 +1552,8 @@ function purgeExpiredOrLowSpaceChatData(blobsDir, isLowSpaceFn) {
 
 module.exports = {
   initDb,
+  syncAdminFromEnvOnBoot,
+  migrateUserEmailReferences,
   getUsers,
   getUserDirectory,
   updateUserAvatar,

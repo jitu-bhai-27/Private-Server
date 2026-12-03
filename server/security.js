@@ -488,9 +488,25 @@ function hasForwardingHeaders(req) {
   return PROXY_FORWARD_HEADERS.some(h => Boolean(req.headers[h]));
 }
 
+function getLocalMachineIps() {
+  const ips = new Set(['127.0.0.1', 'localhost']);
+  try {
+    const ifaces = os.networkInterfaces();
+    for (const addrs of Object.values(ifaces)) {
+      for (const addr of addrs || []) {
+        if (addr && addr.address) {
+          ips.add(normalizeClientIp(addr.address));
+        }
+      }
+    }
+  } catch (e) {}
+  return ips;
+}
+
 function isDirectLocalLoopback(req) {
+  if (hasForwardingHeaders(req)) return false;
   const socketIp = normalizeClientIp(req?.socket?.remoteAddress || req?.ip);
-  return (socketIp === '127.0.0.1' || socketIp === 'localhost') && !hasForwardingHeaders(req);
+  return getLocalMachineIps().has(socketIp);
 }
 
 function getEffectiveClientIp(req) {
