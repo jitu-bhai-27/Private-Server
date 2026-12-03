@@ -1,4 +1,4 @@
-const CACHE_NAME = 'private-server-static-v15';
+const CACHE_NAME = 'private-server-static-v16';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
@@ -6,7 +6,9 @@ const ASSETS_TO_CACHE = [
   '/app.js',
   '/manifest.json',
   '/vendor/lucide.min.js',
-  '/vendor/nacl-fast.min.js'
+  '/vendor/nacl-fast.min.js',
+  '/vendor/pdf.min.js',
+  '/vendor/pdf.worker.min.js'
 ];
 
 self.addEventListener('install', (event) => {

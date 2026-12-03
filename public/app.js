@@ -3260,6 +3260,101 @@ const TEXT_VIEWABLE_EXTS = new Set([
   '.xml', '.yaml', '.yml', '.ini', '.conf', '.env', '.sh', '.bat', '.cmd', '.ps1', '.sql', '.svg', '.gitignore'
 ]);
 
+async function renderInlinePdfViewer(body, pdfUrl, fileName, downloadUrl) {
+  body.innerHTML = `
+    <div class="pdf-viewer-shell">
+      <div class="pdf-viewer-toolbar">
+        <span id="pdfPageInfo" class="mono" style="font-size: 12px; color: var(--text-secondary);">Loading PDF...</span>
+        <div style="display: flex; align-items: center; gap: 6px;">
+          <button type="button" id="pdfZoomOutBtn" class="btn-secondary" style="height: 28px; padding: 0 10px; font-size: 12px;">-</button>
+          <span id="pdfZoomLabel" class="mono" style="font-size: 11.5px; min-width: 42px; text-align: center;">100%</span>
+          <button type="button" id="pdfZoomInBtn" class="btn-secondary" style="height: 28px; padding: 0 10px; font-size: 12px;">+</button>
+        </div>
+      </div>
+      <div id="pdfPagesScroll" class="pdf-viewer-pages">
+        <div style="padding: 28px; color: var(--text-tertiary); font-size: 13px;">Rendering PDF pages...</div>
+      </div>
+    </div>
+  `;
+
+  const infoEl = document.getElementById('pdfPageInfo');
+  const pagesEl = document.getElementById('pdfPagesScroll');
+  const zoomLabel = document.getElementById('pdfZoomLabel');
+
+  if (!window.pdfjsLib) {
+    pagesEl.innerHTML = `<iframe src="${pdfUrl}" style="width:100%;height:100%;border:none;background:#fff;"></iframe>`;
+    return;
+  }
+
+  try {
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdf.worker.min.js';
+    const res = await fetch(pdfUrl, pdfUrl.startsWith('blob:') ? undefined : {
+      headers: state.token ? { 'Authorization': `Bearer ${state.token}` } : {}
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = new Uint8Array(await res.arrayBuffer());
+
+    let pdfDoc;
+    try {
+      pdfDoc = await window.pdfjsLib.getDocument({ data }).promise;
+    } catch (workerErr) {
+      pdfDoc = await window.pdfjsLib.getDocument({ data, disableWorker: true }).promise;
+    }
+
+    let zoomScale = 1.0;
+    const renderAllPages = async () => {
+      if (!pagesEl.isConnected) return;
+      pagesEl.innerHTML = '';
+      infoEl.textContent = `${pdfDoc.numPages} page${pdfDoc.numPages === 1 ? '' : 's'}`;
+      zoomLabel.textContent = `${Math.round(zoomScale * 100)}%`;
+
+      const containerW = Math.max(280, (pagesEl.clientWidth || 720) - 28);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+      for (let num = 1; num <= pdfDoc.numPages; num++) {
+        if (!pagesEl.isConnected) return;
+        const page = await pdfDoc.getPage(num);
+        const unscaledVp = page.getViewport({ scale: 1 });
+        const fitScale = (containerW / unscaledVp.width) * zoomScale;
+        const renderVp = page.getViewport({ scale: fitScale * dpr });
+
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.floor(renderVp.width);
+        canvas.height = Math.floor(renderVp.height);
+        canvas.style.width = `${Math.floor(renderVp.width / dpr)}px`;
+        canvas.style.height = `${Math.floor(renderVp.height / dpr)}px`;
+        pagesEl.appendChild(canvas);
+
+        await page.render({
+          canvasContext: canvas.getContext('2d'),
+          viewport: renderVp
+        }).promise;
+      }
+    };
+
+    document.getElementById('pdfZoomOutBtn').onclick = () => {
+      zoomScale = Math.max(0.5, Number((zoomScale - 0.25).toFixed(2)));
+      renderAllPages();
+    };
+    document.getElementById('pdfZoomInBtn').onclick = () => {
+      zoomScale = Math.min(2.5, Number((zoomScale + 0.25).toFixed(2)));
+      renderAllPages();
+    };
+
+    await renderAllPages();
+  } catch (err) {
+    if (infoEl) infoEl.textContent = 'Preview unavailable';
+    if (pagesEl) {
+      pagesEl.innerHTML = `
+        <div style="padding: 28px; text-align: center; color: var(--text-secondary);">
+          <p style="margin-bottom: 12px;">Could not render "${escapeHtml(fileName)}" inline (${escapeHtml(err.message)}).</p>
+          <a href="${downloadUrl || pdfUrl}" download="${escapeHtml(fileName)}" class="btn-primary" style="text-decoration: none;">Download PDF</a>
+        </div>
+      `;
+    }
+  }
+}
+
 async function openUniversalPreview(opts) {
   const { scope, path: subPath, name, typeCategory, deviceId = '', ownerEmail = '', folderPath = '', itemMeta = null } = opts;
   let query = `scope=${encodeURIComponent(scope)}&path=${encodeURIComponent(subPath)}&name=${encodeURIComponent(name)}&token=${encodeURIComponent(state.token)}`;
@@ -3294,7 +3389,7 @@ async function openUniversalPreview(opts) {
       return;
     }
     if (ext === '.pdf' || typeCategory === 'pdf') {
-      body.innerHTML = `<iframe src="${previewUrl}" style="width: 100%; height: 72vh; border: none; border-radius: 6px; background: #fff;"></iframe>`;
+      await renderInlinePdfViewer(body, previewUrl, name, downloadUrl);
       return;
     }
     if (ext === '.zip') {
@@ -5217,8 +5312,8 @@ async function openE2eeAttachment(blobId, fileNonceB64, fileName, mimeType) {
     body.innerHTML = `<video src="${objUrl}" controls playsinline style="width:100%;max-height:74vh;background:#000;border-radius:8px;"></video>`;
   } else if (mimeType.startsWith('audio/')) {
     body.innerHTML = `<audio src="${objUrl}" controls style="width:100%;max-width:460px;"></audio>`;
-  } else if (mimeType === 'application/pdf') {
-    body.innerHTML = `<iframe src="${objUrl}" style="width:100%;height:72vh;border:none;background:#fff;"></iframe>`;
+  } else if (mimeType === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf')) {
+    renderInlinePdfViewer(body, objUrl, fileName, objUrl);
   } else {
     body.innerHTML = `<div style="padding:24px;text-align:center;"><p style="margin-bottom:12px;">${escapeHtml(fileName)}</p><a href="${objUrl}" download="${escapeHtml(fileName)}" class="btn-primary" style="text-decoration:none;">Save File</a></div>`;
   }
@@ -5228,7 +5323,7 @@ async function openE2eeAttachment(blobId, fileNonceB64, fileName, mimeType) {
 function deleteActiveChatThread() {
   if (!state.activeChatThread) return;
   const title = state.activeChatThread.displayName || state.activeChatThread.title;
-  showConfirmDialog('Delete Chat', `Remove "${title}" from your view?`, 'Delete Chat', async () => {
+  showConfirmDialog('Delete Chat', `Permanently delete "${title}"? All messages and files will be deleted immediately.`, 'Delete Chat', async () => {
     const res = await fetch(`/api/chat/threads/${encodeURIComponent(state.activeChatThread.id)}`, {
       method: 'DELETE',
       headers: { 'Authorization': `Bearer ${state.token}` }
