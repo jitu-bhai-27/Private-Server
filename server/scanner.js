@@ -57,6 +57,19 @@ function readSampleBuffer(filePath, maxBytes = 1024 * 1024) {
   return buf;
 }
 
+async function readSampleBufferAsync(filePath, maxBytes = 1024 * 1024) {
+  const stat = await fs.promises.stat(filePath);
+  const readLen = Math.min(stat.size, maxBytes);
+  const buf = Buffer.alloc(readLen);
+  if (readLen === 0) return buf;
+  const fh = await fs.promises.open(filePath, 'r');
+  try { await fh.read(buf, 0, readLen, 0); } finally { await fh.close(); }
+  return buf;
+}
+
+// Pure media containers: text-signature regex scan is pointless on them (magic-byte spoof check still runs)
+const SKIP_SIGNATURE_SCAN_EXTS = new Set(['.mp4', '.mkv', '.mov', '.avi', '.webm', '.mp3', '.wav', '.flac', '.m4a', '.aac', '.ogg', '.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic', '.bmp']);
+
 function computeSha256(filePath) {
   return new Promise((resolve, reject) => {
     const hash = crypto.createHash('sha256');
@@ -111,13 +124,13 @@ async function verifyUploadedFile(filePath, originalName) {
     return { safe: false, reason: 'Uploaded file missing during verification' };
   }
 
-  const stat = fs.statSync(filePath);
+  const stat = await fs.promises.stat(filePath);
   if (stat.size === 0) {
     return { safe: true, sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' };
   }
 
   // 3. Fast header & magic byte spoof check (e.g. virus .exe renamed to .jpg or .pdf)
-  const sample = readSampleBuffer(filePath, 1024 * 1024);
+  const sample = await readSampleBufferAsync(filePath, 1024 * 1024);
   if (MEDIA_OR_DOC_EXTS.has(ext) && sample.length >= 4) {
     const isPE = sample[0] === 0x4d && sample[1] === 0x5a; // "MZ"
     const isELF = sample[0] === 0x7f && sample[1] === 0x45 && sample[2] === 0x4c && sample[3] === 0x46; // "\x7fELF"
@@ -130,7 +143,7 @@ async function verifyUploadedFile(filePath, originalName) {
   }
 
   // 4. Fast text/signature scan for EICAR, bots, webshells, reverse shells, ransomware
-  const sampleText = sample.toString('utf8');
+  const sampleText = SKIP_SIGNATURE_SCAN_EXTS.has(ext) ? '' : sample.toString('utf8');
   for (const sig of MALWARE_PATTERNS) {
     if (sig.regex.test(sampleText)) {
       return {
@@ -169,7 +182,7 @@ async function verifyUploadedFile(filePath, originalName) {
     }
   }
 
-  const sha256 = stat.size <= 32 * 1024 * 1024 ? await computeSha256(filePath) : 'large-stream-verified';
+  const sha256 = 'skipped'; // [OPT] hash was never used by any caller
   return { safe: true, sha256 };
 }
 

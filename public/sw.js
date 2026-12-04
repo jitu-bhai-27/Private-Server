@@ -6,9 +6,7 @@ const ASSETS_TO_CACHE = [
   '/app.js',
   '/manifest.json',
   '/vendor/lucide.min.js',
-  '/vendor/nacl-fast.min.js',
-  '/vendor/pdf.min.js',
-  '/vendor/pdf.worker.min.js'
+  '/vendor/nacl-fast.min.js'
 ];
 
 self.addEventListener('install', (event) => {
@@ -38,6 +36,20 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   // Never cache API calls or file downloads/streams
   if (event.request.url.includes('/api/')) {
+    return;
+  }
+
+  // [OPT] Third-party libs & icons never change: serve instantly from cache, refresh quietly in background
+  if (event.request.method === 'GET' && /^\/(vendor|icons)\//.test(new URL(event.request.url).pathname)) {
+    event.respondWith(
+      caches.match(event.request).then((cached) => {
+        const net = fetch(event.request).then((r) => {
+          if (r && r.status === 200) { const c = r.clone(); caches.open(CACHE_NAME).then(cache => cache.put(event.request, c)).catch(() => {}); }
+          return r;
+        }).catch(() => cached);
+        return cached || net;
+      })
+    );
     return;
   }
 

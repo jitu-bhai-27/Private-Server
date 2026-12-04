@@ -106,6 +106,67 @@ function encryptSingleShotInMem(filePath) {
   return true;
 }
 
+// [OPT] Non-blocking single-shot encryption: same on-disk format (HPHC_GCM1), but chunked + async so the event loop never stalls.
+async function encryptSingleShotAsync(filePath) {
+  const tmpPath = `${filePath}.enc_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  const inH = await fs.promises.open(filePath, 'r');
+  let outH = null;
+  try {
+    outH = await fs.promises.open(tmpPath, 'w');
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', ENCRYPTION_KEY, iv);
+    const hdr = Buffer.alloc(37); // MAGIC(9) + IV(12) + TAG(16, filled at the end)
+    MAGIC_GCM_BUF.copy(hdr, 0);
+    iv.copy(hdr, 9);
+    await outH.write(hdr, 0, 37, 0);
+    const buf = Buffer.allocUnsafe(4 * 1024 * 1024);
+    let readPos = 0;
+    let writePos = 37;
+    while (true) {
+      const { bytesRead } = await inH.read(buf, 0, buf.length, readPos);
+      if (bytesRead <= 0) break;
+      readPos += bytesRead;
+      const enc = cipher.update(buf.subarray(0, bytesRead));
+      if (enc.length) { await outH.write(enc, 0, enc.length, writePos); writePos += enc.length; }
+    }
+    const fin = cipher.final();
+    if (fin.length) { await outH.write(fin, 0, fin.length, writePos); }
+    const tag = cipher.getAuthTag();
+    await outH.write(tag, 0, 16, 21);
+    await outH.close(); outH = null;
+    await inH.close();
+    await fs.promises.rename(tmpPath, filePath);
+    return true;
+  } catch (err) {
+    try { if (outH) await outH.close(); } catch (e) {}
+    try { await inH.close(); } catch (e) {}
+    try { await fs.promises.unlink(tmpPath); } catch (e) {}
+    throw err;
+  }
+}
+
+async function decryptGcm1Async(filePath) {
+  const raw = await fs.promises.readFile(filePath);
+  const offset = MAGIC_GCM_BUF.length;
+  const iv = raw.subarray(offset, offset + 12);
+  const tag = raw.subarray(offset + 12, offset + 28);
+  const ciphertext = raw.subarray(offset + 28);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', ENCRYPTION_KEY, iv);
+  decipher.setAuthTag(tag);
+  const out = Buffer.allocUnsafe(ciphertext.length);
+  const SLICE = 4 * 1024 * 1024;
+  let pos = 0;
+  for (let i = 0; i < ciphertext.length; i += SLICE) {
+    const part = decipher.update(ciphertext.subarray(i, i + SLICE));
+    part.copy(out, pos);
+    pos += part.length;
+    await new Promise((r) => setImmediate(r));
+  }
+  const fin = decipher.final();
+  if (fin.length) { fin.copy(out, pos); pos += fin.length; }
+  return pos === out.length ? out : out.subarray(0, pos);
+}
+
 function buildStreamChunkAad(streamId, chunkIndex) {
   const aad = Buffer.alloc(16);
   streamId.copy(aad, 0, 0, 12);
@@ -229,7 +290,7 @@ async function encryptFileAtRestAsync(filePath, mimeHint = '') {
     if (getEncryptedFormat(filePath)) return true;
 
     if (stat.size <= MAX_INMEM_ENCRYPT_BYTES) {
-      return encryptSingleShotInMem(filePath);
+      return await encryptSingleShotAsync(filePath);
     }
     return await encryptStreamingAsync(filePath);
   } catch (e) {
@@ -329,11 +390,12 @@ function createDecryptedReadStream(filePath, { start = 0, end = Infinity } = {})
     return fs.createReadStream(filePath, opts);
   }
   if (fmt === 'GCM1') {
-    const plain = readDecryptedMediaCached(filePath);
-    const s = Math.max(0, start);
-    const e = Number.isFinite(end) ? Math.min(plain.length - 1, end) : (plain.length - 1);
-    const slice = s <= e ? plain.subarray(s, e + 1) : Buffer.alloc(0);
-    return Readable.from([slice]);
+    return Readable.from((async function* () {
+      const plain = await readDecryptedMediaCachedAsync(filePath);
+      const s = Math.max(0, start);
+      const e = Number.isFinite(end) ? Math.min(plain.length - 1, end) : (plain.length - 1);
+      if (s <= e) yield plain.subarray(s, e + 1);
+    })());
   }
 
   async function* generateChunks() {
@@ -576,8 +638,8 @@ function detectVpnOrProxy(req) {
   return { blocked: false, ip: clientIp };
 }
 
-const DECRYPT_MEDIA_CACHE_MAX_BYTES = 64 * 1024 * 1024;
-const DECRYPT_MEDIA_CACHE_TTL_MS = 20000;
+const DECRYPT_MEDIA_CACHE_MAX_BYTES = 160 * 1024 * 1024;
+const DECRYPT_MEDIA_CACHE_TTL_MS = 60000;
 const decryptedMediaCache = new Map(); // filePath -> { buf, size, mtimeMs, byteLen, expiresAt }
 let decryptedMediaCacheBytes = 0;
 
@@ -603,7 +665,7 @@ function readDecryptedMediaCached(filePath) {
   }
   const buf = readDecryptedFileBuffer(filePath);
   if (buf.length > 0 && buf.length <= MAX_INMEM_ENCRYPT_BYTES) {
-    while (decryptedMediaCache.size >= 8 || (decryptedMediaCacheBytes + buf.length > DECRYPT_MEDIA_CACHE_MAX_BYTES && decryptedMediaCache.size > 0)) {
+    while (decryptedMediaCache.size >= 24 || (decryptedMediaCacheBytes + buf.length > DECRYPT_MEDIA_CACHE_MAX_BYTES && decryptedMediaCache.size > 0)) {
       const oldestKey = decryptedMediaCache.keys().next().value;
       const oldest = decryptedMediaCache.get(oldestKey);
       decryptedMediaCache.delete(oldestKey);
@@ -621,7 +683,42 @@ function readDecryptedMediaCached(filePath) {
   return buf;
 }
 
+// [OPT] Async variant: never blocks the event loop and de-duplicates concurrent decrypts of the same file.
+const mediaInflight = new Map();
+async function readDecryptedMediaCachedAsync(filePath) {
+  const stat = await fs.promises.stat(filePath);
+  const now = Date.now();
+  evictExpiredMediaCache(now);
+  const cached = decryptedMediaCache.get(filePath);
+  if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
+    cached.expiresAt = now + DECRYPT_MEDIA_CACHE_TTL_MS;
+    decryptedMediaCache.delete(filePath);
+    decryptedMediaCache.set(filePath, cached);
+    return cached.buf;
+  }
+  const flightKey = `${filePath}:${stat.size}:${stat.mtimeMs}`;
+  if (mediaInflight.has(flightKey)) return mediaInflight.get(flightKey);
+  const job = (async () => {
+    const fmt = getEncryptedFormat(filePath);
+    const buf = fmt === 'GCM1' ? await decryptGcm1Async(filePath) : readDecryptedFileBuffer(filePath);
+    if (buf.length > 0 && buf.length <= MAX_INMEM_ENCRYPT_BYTES) {
+      while (decryptedMediaCache.size >= 24 || (decryptedMediaCacheBytes + buf.length > DECRYPT_MEDIA_CACHE_MAX_BYTES && decryptedMediaCache.size > 0)) {
+        const oldestKey = decryptedMediaCache.keys().next().value;
+        const oldest = decryptedMediaCache.get(oldestKey);
+        decryptedMediaCache.delete(oldestKey);
+        if (oldest) decryptedMediaCacheBytes = Math.max(0, decryptedMediaCacheBytes - oldest.byteLen);
+      }
+      decryptedMediaCache.set(filePath, { buf, size: stat.size, mtimeMs: stat.mtimeMs, byteLen: buf.length, expiresAt: Date.now() + DECRYPT_MEDIA_CACHE_TTL_MS });
+      decryptedMediaCacheBytes += buf.length;
+    }
+    return buf;
+  })();
+  mediaInflight.set(flightKey, job);
+  try { return await job; } finally { mediaInflight.delete(flightKey); }
+}
+
 module.exports = {
+  readDecryptedMediaCachedAsync,
   encryptText,
   decryptText,
   writeEncryptedJson,

@@ -1109,7 +1109,7 @@ function getAuditLogs(filters = {}) {
 
 // --- OTP ---
 function generateOTP(email, userId) {
-  const code = Math.floor(100000 + Math.random() * 900000).toString();
+  const code = require('crypto').randomInt(100000, 1000000).toString(); // [SECURITY] CSPRNG instead of Math.random
   activeOTPs.set(email.toLowerCase(), { code, expiresAt: Date.now() + 10 * 60 * 1000, userId });
   return code;
 }

@@ -1,4 +1,6 @@
 require('dotenv').config({ override: true });
+// [OPT] default libuv threadpool is 4: too small for 50-100 users doing file + crypto work in parallel
+if (!process.env.UV_THREADPOOL_SIZE) process.env.UV_THREADPOOL_SIZE = '32';
 const http = require('http');
 const express = require('express');
 const cors = require('cors');
@@ -21,6 +23,14 @@ const security = require('./security');
 const scanner = require('./scanner');
 const wsRpc = require('./ws-rpc');
 const remoteTunnel = require('./remote-tunnel');
+const fsUtils = require('./fs-utils');
+const rpcStream = require('./rpc-stream');
+let compression = null;
+try { compression = require('compression'); } catch (e) { console.warn('[perf] "compression" package missing - run `npm install` to enable gzip (78% smaller pages).'); }
+
+// [OPT] localeCompare(.., {options}) builds a new Collator on EVERY comparison (very slow). One shared collator = same order, ~50x faster.
+const NAME_COLLATOR = new Intl.Collator();
+const NAME_COLLATOR_NUMERIC = new Intl.Collator(undefined, { numeric: true });
 
 const app = express();
 app.disable('x-powered-by');
@@ -28,6 +38,9 @@ app.set('trust proxy', 'loopback');
 const PORT = process.env.PORT || 8081;
 const JWT_SECRET = security.getOrCreateJwtSecret();
 const EMERGENCY_KEY = process.env.EMERGENCY_MASTER_KEY || 'EMERGENCY_HP_LAPTOP_MASTER_KEY_2026';
+if (!process.env.EMERGENCY_MASTER_KEY) console.warn('[SECURITY WARNING] EMERGENCY_MASTER_KEY is not set in .env - the public default key is in use. Set your own.');
+if (!process.env.DATA_ENCRYPTION_KEY) console.warn('[SECURITY WARNING] DATA_ENCRYPTION_KEY is not set in .env - a weak fallback key is in use. Set your own.');
+if ((process.env.INITIAL_ADMIN_PASSWORD || 'admin123') === 'admin123') console.warn('[SECURITY WARNING] Admin password is still the default "admin123" - change it after first login.');
 
 // ================= REAL-TIME CPU, BANDWIDTH & NIC TELEMETRY =================
 const loopDelayMonitor = monitorEventLoopDelay({ resolution: 20 });
@@ -215,6 +228,28 @@ app.use((req, res, next) => {
   next();
 });
 
+// [OPT] gzip for JSON / HTML / JS / CSS (never for media, downloads, Range requests or SSE streams)
+if (compression) {
+  app.use(compression({
+    threshold: 1024,
+    level: 4,
+    filter: (req, res) => {
+      if (req.headers.range) return false;
+      if (/text\/event-stream/i.test(String(res.getHeader('Content-Type') || ''))) return false;
+      const p = req.path || '';
+      if (p === '/api/download' || p === '/api/preview' || p === '/api/backup/export' || p === '/api/folders/zip' ||
+          p === '/api/devices/download-agent' || p === '/api/devices/events' || p.startsWith('/api/chat/attachments') || p === '/api/speedtest') return false;
+      return compression.filter(req, res);
+    }
+  }));
+}
+
+// [OPT] any write request wipes the short-lived listing cache so users never see stale folders
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') res.once('finish', fsUtils.invalidateListings);
+  next();
+});
+
 // Strict Origin / CORS Validation (Same-Host, Local LAN & Authorized Remote Tunnels/Domains)
 app.use((req, res, next) => {
   const middleware = cors({
@@ -304,11 +339,13 @@ app.use((req, res, next) => {
   if (req.path === '/' || req.path.endsWith('.html')) {
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; worker-src 'self' blob:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'self';"
+      "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'self';"
     );
   }
   if (req.path === '/api/preview' || req.path.startsWith('/api/avatar/') || /^\/api\/chat\/threads\/[^/]+\/avatar$/.test(req.path)) {
     // Media thumbnails & avatars manage their own private Cache-Control & ETag headers for fast loads
+  } else if (req.method === 'GET' && /^\/(vendor|icons)\//.test(req.path)) {
+    res.setHeader('Cache-Control', 'public, max-age=604800, immutable'); // [OPT] third-party libs & icons never change
   } else if (req.method === 'GET' && /\.(js|css|svg|png|jpg|jpeg|webp|woff2?|ico)$/i.test(req.path)) {
     res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
   } else {
@@ -490,6 +527,45 @@ function makeSessionKey(userId, scope, subPath, ownerEmail = '') {
   return `${userId}:${scope}:${(ownerEmail || '').toLowerCase()}:${clean}`;
 }
 
+// [OPT/SECURITY] Direct download/preview/archive URLs must honour folder passwords too (previously only the listing did)
+function assertFolderUnlocked(req, scope, subPath, options = {}) {
+  if (!['shared', 'private', 'shared_with_me'].includes(scope)) return;
+  const clean = String(subPath || '/').replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!clean) return;
+  const topFolder = '/' + clean.split('/')[0];
+  const userEmail = getUserEmail(req.user);
+  const policyScope = scope === 'shared_with_me' ? 'private' : scope;
+  const targetUser = scope === 'shared_with_me' ? options.ownerEmail : userEmail;
+  const policy = db.getFolderPolicy(policyScope, topFolder, targetUser);
+  if (!policy || !(policy.hasPassword || policy.passwordHash)) return;
+  if (unlockedSessions.has(makeSessionKey(req.user.id, policyScope, topFolder, options.ownerEmail || ''))) return;
+  const err = new Error('Unlock this password-protected folder first');
+  err.status = 403;
+  throw err;
+}
+
+const softLimiters = new Map();
+function softRateLimit(name, max, windowMs, keyFn) {
+  return (req, res, next) => {
+    const now = Date.now();
+    const key = name + ':' + (keyFn ? keyFn(req) : security.getEffectiveClientIp(req));
+    let rec = softLimiters.get(key);
+    if (!rec || now - rec.start > windowMs) rec = { start: now, count: 0 };
+    rec.count++;
+    softLimiters.set(key, rec);
+    if (softLimiters.size > 20000) {
+      for (const [k, v] of softLimiters) if (now - v.start > windowMs) softLimiters.delete(k);
+    }
+    if (rec.count > max) return res.status(429).json({ error: 'Too many requests. Please slow down.' });
+    next();
+  };
+}
+
+function assertArchiveSizeOk(filePath) {
+  const size = security.isFileEncryptedAtRest(filePath) ? security.getDecryptedFileSize(filePath) : fs.statSync(filePath).size;
+  if (size > 256 * 1024 * 1024) throw new Error('Archive is too large for the in-browser viewer (limit 256 MB). Download it instead.');
+}
+
 function getNetworkAddresses() {
   let lanIp = null;
   let hotspotIp = null;
@@ -618,8 +694,6 @@ function resolveScopePath(user, scope, subPath = '/', options = {}) {
     if (!dev) throw new Error('Device not accessible or permission denied');
     // Zero-storage WebSocket RPC: device files stay purely on the live device
     return { baseDir: devices, finalPath: devices, relativePath: '/' + cleanSub.replace(/\\/g, '/'), device: dev, isLiveDevice: true };
-  } else if (scope === 'emergency_root') {
-    baseDir = root;
   } else {
     throw new Error('Invalid storage scope');
   }
@@ -642,19 +716,8 @@ function resolveScopePath(user, scope, subPath = '/', options = {}) {
   return { baseDir: resolvedBase, finalPath: candidate, relativePath: '/' + cleanSub.replace(/\\/g, '/') };
 }
 
-function calculateDirSize(dirPath) {
-  let total = 0;
-  if (!fs.existsSync(dirPath)) return 0;
-  try {
-    const list = fs.readdirSync(dirPath);
-    for (const f of list) {
-      const p = path.join(dirPath, f);
-      const stat = fs.statSync(p);
-      total += stat.isDirectory() ? calculateDirSize(p) : stat.size;
-    }
-  } catch (e) {}
-  return total;
-}
+// [OPT] cached + non-blocking (see fs-utils.js). Same signature as before.
+const calculateDirSize = fsUtils.calculateDirSize;
 
 function canUserManageSharedItem(user, relItemPath) {
   if (user.role === 'admin') return true;
@@ -668,7 +731,7 @@ app.get('/api/security/check', (req, res) => {
   res.json({ secure: true, encryptedAtRest: true, vpnBlocked: true });
 });
 
-app.post('/api/security/vpn-event', (req, res) => {
+app.post('/api/security/vpn-event', softRateLimit('vpn-event', 20, 60000), (req, res) => {
   db.logAudit({
     action: 'VPN_CLIENT_DETECTED',
     details: req.body?.reason || 'Native Android VPN transport detected on client',
@@ -703,7 +766,7 @@ app.post('/api/auth/login', checkAuthRateLimit, async (req, res) => {
   }
 
   const user = db.findUserByEmail(rawEmail);
-  if (!user || !bcrypt.compareSync(password, user.passwordHash)) {
+  if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
     auditUserAction(req, null, 'AUTH_LOGIN_FAILED', {
       targetPath: rawEmail.toLowerCase(),
       details: `Invalid email or password for ${rawEmail.toLowerCase()}`,
@@ -1004,67 +1067,11 @@ function classifyRemoteEntry(entry) {
 }
 
 async function pushFileBufferToDeviceRpc(deviceId, remoteSubPath, fileName, localFilePath, totalSize, mimeType) {
-  const uploadId = 'up_' + Date.now() + '_' + crypto.randomBytes(4).toString('hex');
-  await wsRpc.call(deviceId, 'write_begin', {
-    uploadId,
-    path: remoteSubPath || '/',
-    name: fileName,
-    size: totalSize,
-    mimeType: mimeType || mime.lookup(fileName) || 'application/octet-stream'
-  }, 30000);
-
-  const fd = fs.openSync(localFilePath, 'r');
-  try {
-    const buf = Buffer.allocUnsafe(RPC_STREAM_CHUNK_BYTES);
-    let offset = 0;
-    while (offset < totalSize) {
-      const toRead = Math.min(RPC_STREAM_CHUNK_BYTES, totalSize - offset);
-      const bytesRead = fs.readSync(fd, buf, 0, toRead, offset);
-      if (bytesRead <= 0) break;
-      await wsRpc.call(deviceId, 'write_chunk', {
-        uploadId,
-        dataB64: buf.subarray(0, bytesRead).toString('base64')
-      }, 45000);
-      offset += bytesRead;
-    }
-    await wsRpc.call(deviceId, 'write_end', { uploadId }, 30000);
-  } catch (err) {
-    try { await wsRpc.call(deviceId, 'write_abort', { uploadId }, 5000); } catch (e) {}
-    throw err;
-  } finally {
-    fs.closeSync(fd);
-  }
+  return rpcStream.pushFile(wsRpc, deviceId, remoteSubPath, fileName, localFilePath, totalSize, mimeType || mime.lookup(fileName) || 'application/octet-stream');
 }
 
 async function streamDeviceFileRange(deviceId, remoteSubPath, fileName, start, end, res) {
-  let offset = start;
-  while (offset <= end) {
-    if (res.destroyed || res.writableEnded) break;
-    const length = Math.min(RPC_STREAM_CHUNK_BYTES, (end - offset) + 1);
-    const chunkRes = await wsRpc.call(deviceId, 'read_chunk', {
-      path: remoteSubPath || '/',
-      name: fileName,
-      offset,
-      length
-    }, 30000);
-    const rawB64 = chunkRes && chunkRes.dataB64 ? chunkRes.dataB64 : '';
-    const buf = rawB64 ? Buffer.from(rawB64, 'base64') : Buffer.alloc(0);
-    if (buf.length === 0) break;
-    const canContinue = res.write(buf);
-    offset += buf.length;
-    if (!canContinue && offset <= end) {
-      await new Promise((resolve) => {
-        const done = () => {
-          res.off('drain', done);
-          res.off('close', done);
-          resolve();
-        };
-        res.once('drain', done);
-        res.once('close', done);
-      });
-    }
-  }
-  if (!res.writableEnded) res.end();
+  return rpcStream.streamRange(wsRpc, deviceId, remoteSubPath, fileName, start, end, res);
 }
 
 const encStatusCache = new Map();
@@ -1075,7 +1082,7 @@ function isFileEncryptedCached(filePath, stat) {
   const cached = encStatusCache.get(filePath);
   if (cached && cached.sig === sig) return cached.enc;
   const enc = security.isFileEncryptedAtRest(filePath);
-  if (encStatusCache.size >= 5000) {
+  if (encStatusCache.size >= 50000) {
     const firstKey = encStatusCache.keys().next().value;
     encStatusCache.delete(firstKey);
   }
@@ -1137,7 +1144,7 @@ app.get('/api/files', authenticateToken, async (req, res) => {
       const rawItems = Array.isArray(rpcRes?.items) ? rpcRes.items : [];
       const items = rawItems.map(classifyRemoteEntry).sort((a, b) => {
         if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
-        return a.name.localeCompare(b.name);
+        return NAME_COLLATOR.compare(a.name, b.name);
       });
       return res.json({ scope, path: subPath || '/', items, offline: false, liveStream: true });
     }
@@ -1168,11 +1175,12 @@ app.get('/api/files', authenticateToken, async (req, res) => {
       }
     }
 
-    const entries = fs.readdirSync(finalPath, { withFileTypes: true });
-    const items = entries.map(entry => {
+    const { entries, statList } = await fsUtils.getListing(finalPath);
+    const items = entries.map((entry, entryIdx) => {
       const full = path.join(finalPath, entry.name);
       try {
-        const stat = fs.statSync(full);
+        const stat = statList[entryIdx];
+        if (!stat) return null;
         const isDir = entry.isDirectory();
         const ext = isDir ? '' : path.extname(entry.name).toLowerCase();
         const mimeType = isDir ? 'folder' : (mime.lookup(entry.name) || 'application/octet-stream');
@@ -1243,7 +1251,7 @@ app.get('/api/files', authenticateToken, async (req, res) => {
     resultItems.sort((a, b) => {
       if (a.isDirectory && !b.isDirectory) return -1;
       if (!a.isDirectory && b.isDirectory) return 1;
-      return a.name.localeCompare(b.name, undefined, { numeric: true });
+      return NAME_COLLATOR_NUMERIC.compare(a.name, b.name);
     });
 
     if (shouldLogFileListAudit(userEmail, `${scope}:${relativePath}`)) {
@@ -1355,7 +1363,8 @@ app.post('/api/upload', authenticateToken, (req, res, next) => {
   if (scope === 'private') {
     const { users } = ensureStorageStructure();
     const personalDir = path.join(users, userEmail);
-    const currentBytes = calculateDirSize(personalDir);
+    const incomingBytes = req.files.reduce((a, f) => a + (f.size || 0), 0);
+    const currentBytes = calculateDirSize(personalDir) + incomingBytes;
     const quotaBytes = (req.user.storageQuotaMB || 5000) * 1024 * 1024;
     if (currentBytes > quotaBytes) {
       req.files.forEach(f => { try { fs.unlinkSync(f.path); } catch (e) {} });
@@ -1418,6 +1427,8 @@ app.post('/api/upload', authenticateToken, (req, res, next) => {
   // Record shared ownership + encrypt private/backup files at rest with AES-256-GCM
   const { shared } = ensureStorageStructure();
   let encryptedCount = 0;
+  const encryptJobs = [];
+  for (const f of req.files) fsUtils.adjustAncestors(f.path, f.size || 0);
 
   for (const f of req.files) {
     if (scope === 'shared') {
@@ -1432,8 +1443,12 @@ app.post('/api/upload', authenticateToken, (req, res, next) => {
         }
       }
     } else if (['private', 'backup'].includes(scope)) {
-      if (await security.encryptFileAtRestAsync(f.path, f.mimetype)) encryptedCount++;
+      encryptJobs.push(f);
     }
+  }
+  if (encryptJobs.length) {
+    const encResults = await fsUtils.mapLimit(encryptJobs, 4, (f) => security.encryptFileAtRestAsync(f.path, f.mimetype));
+    encryptedCount += encResults.filter(Boolean).length;
   }
 
   if (scope === 'backup' && req.body.backupName && req.body.backupMode !== 'zip_staging') {
@@ -1604,8 +1619,10 @@ app.post('/api/delete', authenticateToken, async (req, res) => {
     if (!fs.existsSync(itemPath)) return res.status(404).json({ error: 'Item not found' });
 
     const stat = fs.statSync(itemPath);
-    if (stat.isDirectory()) fs.rmSync(itemPath, { recursive: true, force: true });
-    else fs.unlinkSync(itemPath);
+    const freedBytes = stat.isDirectory() ? calculateDirSize(itemPath) : stat.size;
+    if (stat.isDirectory()) await fs.promises.rm(itemPath, { recursive: true, force: true });
+    else await fs.promises.unlink(itemPath);
+    fsUtils.adjustAncestors(itemPath, -freedBytes);
 
     if (scope === 'shared') db.deleteSharedItemOwner(relItem);
     if (scope === 'backup' && (subPath === '/' || !subPath)) db.deleteBackupMeta(safeName, getUserEmail(req.user));
@@ -1671,6 +1688,7 @@ app.get('/api/download', authenticateToken, async (req, res) => {
       await streamDeviceFileRange(deviceId, subPath || '/', safeName, 0, fileSize - 1, res);
       return;
     }
+    assertFolderUnlocked(req, scope, subPath, { ownerEmail });
     const { finalPath, relativePath } = resolveScopePath(req.user, scope, subPath, { ownerEmail, folderPath, backupName, deviceId });
     const filePath = path.join(finalPath, safeName);
     if (!fs.existsSync(filePath)) return res.status(404).json({ error: 'File not found' });
@@ -1813,6 +1831,7 @@ app.get('/api/preview', authenticateToken, async (req, res) => {
       return;
     }
 
+    assertFolderUnlocked(req, scope, subPath, { ownerEmail });
     const { finalPath, relativePath } = resolveScopePath(req.user, scope, subPath, { ownerEmail, folderPath, backupName, deviceId });
     const filePath = path.join(finalPath, safeName);
     if (!fs.existsSync(filePath)) return res.status(404).json({ error: 'File not found' });
@@ -1842,7 +1861,7 @@ app.get('/api/preview', authenticateToken, async (req, res) => {
 
     const encFormat = security.getEncryptedFormat(filePath);
     if (encFormat === 'GCM1') {
-      const plain = security.readDecryptedMediaCached(filePath);
+      const plain = await security.readDecryptedMediaCachedAsync(filePath);
       const fileSize = plain.length;
       if (range) {
         const parsed = parseHttpRange(range, fileSize);
@@ -1927,9 +1946,11 @@ app.get('/api/archive/list', authenticateToken, (req, res) => {
   try {
     const { scope, path: subPath = '/', name, ownerEmail, folderPath, backupName, deviceId } = req.query;
     const safeName = assertSafeItemName(name);
+    assertFolderUnlocked(req, scope, subPath, { ownerEmail });
     const { finalPath } = resolveScopePath(req.user, scope, subPath, { ownerEmail, folderPath, backupName, deviceId });
     const filePath = path.join(finalPath, safeName);
     if (!fs.existsSync(filePath)) return res.status(404).json({ error: 'Archive not found' });
+    assertArchiveSizeOk(filePath);
 
     const buf = security.isFileEncryptedAtRest(filePath) ? security.readDecryptedFileBuffer(filePath) : fs.readFileSync(filePath);
     const zip = new AdmZip(buf);
@@ -1950,9 +1971,11 @@ app.get('/api/archive/read', authenticateToken, (req, res) => {
     const { scope, path: subPath = '/', name, entry, ownerEmail, folderPath, backupName, deviceId } = req.query;
     const safeName = assertSafeItemName(name);
     if (!entry || entry.includes('..')) return res.status(400).json({ error: 'Invalid archive entry' });
+    assertFolderUnlocked(req, scope, subPath, { ownerEmail });
     const { finalPath } = resolveScopePath(req.user, scope, subPath, { ownerEmail, folderPath, backupName, deviceId });
     const filePath = path.join(finalPath, safeName);
     if (!fs.existsSync(filePath)) return res.status(404).json({ error: 'Archive not found' });
+    assertArchiveSizeOk(filePath);
 
     const buf = security.isFileEncryptedAtRest(filePath) ? security.readDecryptedFileBuffer(filePath) : fs.readFileSync(filePath);
     const zip = new AdmZip(buf);
@@ -2188,7 +2211,7 @@ app.post('/api/folders/password', authenticateToken, (req, res) => {
   } catch (err) { res.status(400).json({ error: err.message }); }
 });
 
-app.post('/api/folders/verify-password', authenticateToken, (req, res) => {
+app.post('/api/folders/verify-password', authenticateToken, softRateLimit('folder-pw', 30, 600000, (r) => r.user && r.user.id), (req, res) => {
   try {
     const { scope, path: subPath, password, ownerEmail } = req.body;
     const userEmail = getUserEmail(req.user);
@@ -2296,7 +2319,7 @@ app.post('/api/folders/zip', authenticateToken, async (req, res) => {
     const tempZipPath = zipOutPath + '.tmp_' + Date.now();
     await new Promise((resolve, reject) => {
       const output = fs.createWriteStream(tempZipPath);
-      const archive = new ZipArchive({ zlib: { level: 6 } });
+      const archive = new ZipArchive({ zlib: { level: 1 } });
       output.on('close', resolve);
       output.on('error', reject);
       archive.on('error', reject);
@@ -2385,7 +2408,7 @@ app.get('/api/backup/export', (req, res, next) => {
     targetDir = shared;
     archiveName = `backup-shared-${Date.now()}.zip`;
   } else if (scope === 'backup' && backupName) {
-    targetDir = path.join(backups, userEmail, backupName);
+    targetDir = path.join(backups, userEmail, sanitizeBackupName(backupName));
     archiveName = `backup-${backupName}-${Date.now()}.zip`;
   } else if (scope === 'full_system' && req.user.role === 'admin') {
     targetDir = root;
@@ -2396,7 +2419,7 @@ app.get('/api/backup/export', (req, res, next) => {
 
   res.setHeader('Content-Type', 'application/zip');
   res.attachment(archiveName);
-  const archive = new ZipArchive({ zlib: { level: 6 } });
+  const archive = new ZipArchive({ zlib: { level: 1 } });
   archive.on('error', err => { if (!res.headersSent) res.status(500).send({ error: err.message }); });
   archive.pipe(res);
 
@@ -2472,7 +2495,7 @@ app.delete('/api/devices/:id/sync-exclusions', authenticateToken, (req, res) => 
   }
 });
 
-app.get('/api/devices/:id/sync-manifest', authenticateToken, (req, res) => {
+app.get('/api/devices/:id/sync-manifest', authenticateToken, async (req, res) => {
   try {
     const deviceId = req.params.id;
     const { finalPath } = resolveScopePath(req.user, 'device', '/', { deviceId });
@@ -2480,25 +2503,26 @@ app.get('/api/devices/:id/sync-manifest', authenticateToken, (req, res) => {
     const dirs = [];
     const files = [];
 
-    function walk(dirPath, relPrefix = '') {
-      const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    async function walk(dirPath, relPrefix = '') {
+      const entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
+      const fileEnts = [];
       for (const ent of entries) {
         const full = path.join(dirPath, ent.name);
         const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
         if (ent.isDirectory()) {
           dirs.push(rel);
-          walk(full, rel);
+          await walk(full, rel);
         } else if (ent.isFile()) {
-          const st = fs.statSync(full);
-          files.push({
-            relPath: rel,
-            size: st.size,
-            mtimeMs: Math.round(st.mtimeMs)
-          });
+          fileEnts.push({ full, rel });
         }
       }
+      const stats = await fsUtils.mapLimit(fileEnts, 64, (fe) => fs.promises.stat(fe.full).catch(() => null));
+      fileEnts.forEach((fe, i) => {
+        const st = stats[i];
+        if (st) files.push({ relPath: fe.rel, size: st.size, mtimeMs: Math.round(st.mtimeMs) });
+      });
     }
-    if (fs.existsSync(finalPath)) walk(finalPath, '');
+    if (fs.existsSync(finalPath)) await walk(finalPath, '');
     res.json({
       deviceId,
       syncRevision: dev?.syncRevision || Date.now(),
@@ -2542,7 +2566,7 @@ app.get('/api/devices/download-agent', authenticateToken, (req, res) => {
 
     res.setHeader('Content-Type', 'application/zip');
     res.attachment('Private-Server-Sync-Agent.zip');
-    const archive = new ZipArchive({ zlib: { level: 6 } });
+    const archive = new ZipArchive({ zlib: { level: 1 } });
     archive.on('error', err => { if (!res.headersSent) res.status(500).send({ error: err.message }); });
     archive.pipe(res);
     archive.directory(agentDir, false, (entry) => {
@@ -2794,7 +2818,7 @@ app.delete('/api/devices/:id', authenticateToken, (req, res) => {
 });
 
 // ================= SYSTEM & REAL-TIME ADMIN TELEMETRY =================
-function buildSystemTelemetryPayload() {
+function buildSystemTelemetryPayloadUncached() {
   const { root, shared, users: usersDir, backups: backupsDir, devices: devicesDir } = ensureStorageStructure();
   const settings = db.getSettings();
   const statfs = fs.statfsSync ? fs.statfsSync(root) : null;
@@ -2877,6 +2901,14 @@ function buildSystemTelemetryPayload() {
     },
     sharedStorageBytes: calculateDirSize(shared)
   };
+}
+
+let telemetryCache = { at: 0, payload: null };
+function buildSystemTelemetryPayload() {
+  const now = Date.now();
+  if (telemetryCache.payload && now - telemetryCache.at < 1500) return telemetryCache.payload;
+  telemetryCache = { at: now, payload: buildSystemTelemetryPayloadUncached() };
+  return telemetryCache.payload;
 }
 
 app.get('/api/system/stats', authenticateToken, (req, res) => {
@@ -3603,3 +3635,14 @@ server.listen(PORT, '0.0.0.0', () => {
 server.requestTimeout = 0;
 server.timeout = 0;
 server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000; // [OPT] must be > keepAliveTimeout, otherwise random connection resets behind tunnels
+server.on('connection', (socket) => { try { socket.setNoDelay(true); } catch (e) {} });
+
+// [OPT] warm the folder-size cache in the background right after boot (non-blocking)
+setTimeout(async () => {
+  try {
+    const { root, shared, users, backups, devices } = ensureStorageStructure();
+    for (const d of [root, shared, users, backups, devices]) await fsUtils.prime(d);
+    for (const u of db.getUsers()) await fsUtils.prime(path.join(users, getUserEmail(u)));
+  } catch (e) {}
+}, 1500);

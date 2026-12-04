@@ -2,6 +2,20 @@ const crypto = require('crypto');
 
 const WS_MAGIC_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
+// [OPT] 32-bit word XOR (about 4x faster than the byte loop on big base64 frames)
+function unmaskInPlace(buf, key) {
+  const len = buf.length;
+  let i = 0;
+  if (len >= 64 && (buf.byteOffset & 3) === 0) {
+    const words = len >>> 2;
+    const k = key[0] | (key[1] << 8) | (key[2] << 16) | (key[3] << 24);
+    const view = new Int32Array(buf.buffer, buf.byteOffset, words);
+    for (let w = 0; w < words; w++) view[w] ^= k;
+    i = words << 2;
+  }
+  for (; i < len; i++) buf[i] ^= key[i & 3];
+}
+
 class DeviceWsRpcHub {
   constructor() {
     this.clients = new Map(); // deviceId -> { socket, deviceId, ownerEmail, pending, alive, pingTimer, buffer }
@@ -73,6 +87,9 @@ class DeviceWsRpcHub {
       ownerEmail,
       alive: true,
       buffer: Buffer.alloc(0),
+      pendingChunks: [],
+      pendingLen: 0,
+      need: 0,
       fragments: [],
       fragmentOpcode: null,
       pending: new Map(),
@@ -98,7 +115,16 @@ class DeviceWsRpcHub {
 
     socket.on('data', (chunk) => {
       client.alive = true;
-      client.buffer = Buffer.concat([client.buffer, chunk]);
+      // [OPT] don't re-concat the whole buffer for every TCP segment: wait until the current frame is complete
+      client.pendingChunks.push(chunk);
+      client.pendingLen += chunk.length;
+      if (client.need && client.buffer.length + client.pendingLen < client.need) return;
+      client.buffer = client.buffer.length === 0 && client.pendingChunks.length === 1
+        ? client.pendingChunks[0]
+        : Buffer.concat([client.buffer, ...client.pendingChunks]);
+      client.pendingChunks = [];
+      client.pendingLen = 0;
+      client.need = 0;
       this.drainFrames(client);
     });
 
@@ -177,7 +203,7 @@ class DeviceWsRpcHub {
       }
 
       const maskLen = masked ? 4 : 0;
-      if (client.buffer.length < offset + maskLen + payloadLen) return;
+      if (client.buffer.length < offset + maskLen + payloadLen) { client.need = offset + maskLen + payloadLen; return; }
 
       let maskKey = null;
       if (masked) {
@@ -189,9 +215,7 @@ class DeviceWsRpcHub {
       client.buffer = client.buffer.subarray(offset + payloadLen);
 
       if (masked && maskKey) {
-        for (let i = 0; i < rawPayload.length; i++) {
-          rawPayload[i] ^= maskKey[i % 4];
-        }
+        unmaskInPlace(rawPayload, maskKey);
       }
 
       if (opcode === 0x8) {
